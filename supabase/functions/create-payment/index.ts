@@ -1,7 +1,8 @@
-// Prépare un paiement : réserve les pièces (15 min) puis crée un PaymentIntent
-// Stripe du montant exact calculé par la base. L'app présente ensuite la
-// feuille de paiement Stripe (carte / Apple Pay) avec le client_secret.
-import { adminClient, HttpError, json, requireUser, serve, stripeClient } from "../_shared/clients.ts";
+// Prépare un paiement : réserve les pièces (35 min), puis crée une session
+// Stripe Checkout (page de paiement hébergée par Stripe : carte bancaire,
+// Apple Pay) du montant exact calculé par la base. L'app ouvre l'URL de la
+// session et attend que le webhook crée la commande.
+import { adminClient, env, HttpError, json, requireUser, serve, stripeClient } from "../_shared/clients.ts";
 
 type DeliveryMethod = "home" | "relayPoint";
 
@@ -18,6 +19,9 @@ interface Reservation {
   service_fee_cents: number;
   total_cents: number;
 }
+
+// Durée de la session Checkout (le minimum autorisé par Stripe est 30 min).
+const SESSION_MINUTES = 31;
 
 serve(async (req) => {
   const user = await requireUser(req);
@@ -51,28 +55,92 @@ serve(async (req) => {
   const reservation = reservationData as Reservation;
 
   if (reservation.reserved.length === 0) {
-    return json({ payment_intent_id: null, client_secret: null, ...reservation });
+    return json({ payment_reference: null, checkout_url: null, ...reservation });
   }
 
-  const buyerName = `${profile.first_name} ${profile.last_name}`.trim();
-  const stripe = stripeClient();
-  let paymentIntent;
-  try {
-    paymentIntent = await stripe.paymentIntents.create({
-      amount: reservation.total_cents,
+  const release = () =>
+    admin.rpc("release_garments", { p_buyer: user.id, p_garment_ids: reservation.reserved });
+
+  // Détail de la commande affiché sur la page de paiement Stripe.
+  const { data: garments, error: garmentsError } = await admin
+    .from("garments")
+    .select("id, title, brand, size, price_cents")
+    .in("id", reservation.reserved);
+  if (garmentsError || !garments) {
+    await release();
+    throw garmentsError ?? new HttpError(500, "Pièces introuvables.");
+  }
+  const lineItems = garments.map((garment) => ({
+    quantity: 1,
+    price_data: {
       currency: "eur",
-      allowed_payment_method_types: ["card"], // Apple Pay passe par « card »
-      description: `StyleMatch – ${reservation.reserved.length} pièce(s)`,
-      receipt_email: user.email ?? undefined,
-      metadata: { buyer_id: user.id, garment_ids: reservation.reserved.join(",") },
+      unit_amount: garment.price_cents,
+      product_data: {
+        name: garment.title,
+        description: [garment.brand, `Taille ${garment.size}`].filter(Boolean).join(" · "),
+      },
+    },
+  }));
+  lineItems.push({
+    quantity: 1,
+    price_data: {
+      currency: "eur",
+      unit_amount: reservation.shipping_cents,
+      product_data: {
+        name: method === "home" ? "Livraison à domicile" : "Livraison en point relais",
+        description: "",
+      },
+    },
+  });
+  if (reservation.service_fee_cents > 0) {
+    lineItems.push({
+      quantity: 1,
+      price_data: {
+        currency: "eur",
+        unit_amount: reservation.service_fee_cents,
+        product_data: { name: "Protection acheteur", description: "" },
+      },
+    });
+  }
+  for (const item of lineItems) {
+    if (!item.price_data.product_data.description) delete (item.price_data.product_data as { description?: string }).description;
+  }
+  const lineTotal = lineItems.reduce((sum, item) => sum + item.price_data.unit_amount, 0);
+  if (lineTotal !== reservation.total_cents) {
+    await release();
+    throw new Error(`Total incohérent : ${lineTotal} ≠ ${reservation.total_cents}`);
+  }
+
+  const returnURL = `${env("SUPABASE_URL")}/functions/v1/checkout-return`;
+  const metadata = { buyer_id: user.id, garment_ids: reservation.reserved.join(",") };
+  const stripe = stripeClient();
+  let session;
+  try {
+    session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      line_items: lineItems,
+      customer_email: user.email ?? undefined,
+      locale: "fr",
+      expires_at: Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60,
+      success_url: `${returnURL}?statut=paye`,
+      cancel_url: `${returnURL}?statut=annule`,
+      metadata,
+      payment_intent_data: {
+        description: `StyleMatch – ${reservation.reserved.length} pièce(s)`,
+        metadata,
+      },
     });
   } catch (error) {
-    await admin.rpc("release_garments", { p_buyer: user.id, p_garment_ids: reservation.reserved });
+    await release();
     throw error;
+  }
+  if (!session.url) {
+    await release();
+    throw new Error("Stripe n'a pas renvoyé d'URL de paiement.");
   }
 
   const { error: insertError } = await admin.from("payments").insert({
-    payment_intent: paymentIntent.id,
+    payment_intent: session.id,
     buyer_id: user.id,
     garment_ids: reservation.reserved,
     amount_cents: reservation.total_cents,
@@ -85,17 +153,17 @@ serve(async (req) => {
       country: profile.country,
     },
     relay_point: method === "relayPoint" ? profile.relay_point : "",
-    buyer_name: buyerName,
+    buyer_name: `${profile.first_name} ${profile.last_name}`.trim(),
   });
   if (insertError) {
-    await stripe.paymentIntents.cancel(paymentIntent.id);
-    await admin.rpc("release_garments", { p_buyer: user.id, p_garment_ids: reservation.reserved });
+    await stripe.checkout.sessions.expire(session.id).catch(() => undefined);
+    await release();
     throw insertError;
   }
 
   return json({
-    payment_intent_id: paymentIntent.id,
-    client_secret: paymentIntent.client_secret,
+    payment_reference: session.id,
+    checkout_url: session.url,
     ...reservation,
   });
 });

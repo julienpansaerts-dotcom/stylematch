@@ -38,7 +38,7 @@ jobs:
           deno-version: v2.x
       - name: Type-check
         working-directory: supabase/functions
-        run: deno check create-payment/index.ts stripe-webhook/index.ts delete-account/index.ts
+        run: deno check create-payment/index.ts stripe-webhook/index.ts delete-account/index.ts checkout-return/index.ts
       - name: Lint
         working-directory: supabase/functions
         run: deno lint .

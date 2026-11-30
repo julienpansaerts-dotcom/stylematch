@@ -85,6 +85,10 @@ actor DelayedService: MarketplaceService {
         try await base.completePayment(preparation, details: details)
     }
 
+    func isPaymentCompleted(_ preparation: PaymentPreparation) async -> Bool {
+        await base.isPaymentCompleted(preparation)
+    }
+
     func cancelPayment(_ preparation: PaymentPreparation) async { await base.cancelPayment(preparation) }
 
     func orders() async throws -> [Order] { try await base.orders() }

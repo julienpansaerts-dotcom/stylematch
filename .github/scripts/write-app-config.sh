@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Écrit StyleMatch/Config/AppConfig.swift à partir des variables d'environnement
-# SUPABASE_URL, SUPABASE_ANON_KEY, STRIPE_PUBLISHABLE_KEY, APPLE_PAY_MERCHANT_ID.
+# SUPABASE_URL, SUPABASE_ANON_KEY.
 # Une variable vide laisse la valeur actuelle du fichier.
 set -euo pipefail
 file="StyleMatch/Config/AppConfig.swift"
@@ -23,8 +23,6 @@ PY
 
 set_value supabaseURL "${SUPABASE_URL:-}"
 set_value supabaseAnonKey "${SUPABASE_ANON_KEY:-}"
-set_value stripePublishableKey "${STRIPE_PUBLISHABLE_KEY:-}"
-set_value applePayMerchantID "${APPLE_PAY_MERCHANT_ID:-}"
 
 if grep -q 'static let supabaseURL = ""' "$file"; then
   echo "Backend non configuré : l'app sera en mode démo."

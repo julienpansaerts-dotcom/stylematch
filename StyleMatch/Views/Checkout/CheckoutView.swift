@@ -1,4 +1,3 @@
-import StripePaymentSheet
 import SwiftUI
 
 /// Feuille de paiement (achat express, achat d'une pièce ou de tout le panier).
@@ -228,34 +227,26 @@ struct CheckoutView: View {
             case .finished(let result):
                 finish(result)
             case let .ready(preparation, details):
-                if let clientSecret = preparation.clientSecret {
-                    // Vrai paiement : feuille Stripe (carte / Apple Pay), présentée
-                    // directement par UIKit pour qu'elle s'ouvre à coup sûr.
-                    let sheet = StripeCheckout.makeSheet(clientSecret: clientSecret, profile: store.profile)
-                    let result = await StripeCheckout.present(sheet)
-                    await paymentSheetCompleted(result, preparation: preparation, details: details)
-                } else {
-                    // Mode démo : pas de feuille, paiement simulé.
+                guard let checkoutURL = preparation.checkoutURL else {
+                    // Mode démo : pas de page Stripe, paiement simulé.
                     finish(await store.finishPayment(preparation, details: details))
+                    return
+                }
+                // Vrai paiement : page Stripe (carte / Apple Pay) dans une fenêtre Safari.
+                let result = await WebCheckout.present(checkoutURL) {
+                    await store.isPaymentCompleted(preparation)
+                }
+                switch result {
+                case .completed:
+                    finish(await store.finishPayment(preparation, details: details))
+                case .canceled:
+                    await store.abandonPayment(preparation)
+                    isProcessing = false
+                case .failed(let message):
+                    await store.abandonPayment(preparation)
+                    finish(.failure(message))
                 }
             }
-        }
-    }
-
-    private func paymentSheetCompleted(
-        _ result: PaymentSheetResult,
-        preparation: PaymentPreparation,
-        details: CheckoutDetails
-    ) async {
-        switch result {
-        case .completed:
-            finish(await store.finishPayment(preparation, details: details))
-        case .canceled:
-            await store.abandonPayment(preparation)
-            isProcessing = false
-        case .failed(let error):
-            await store.abandonPayment(preparation)
-            finish(.failure(error.localizedDescription))
         }
     }
 

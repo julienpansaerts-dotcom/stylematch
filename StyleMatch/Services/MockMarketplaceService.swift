@@ -136,8 +136,8 @@ actor MockMarketplaceService: MarketplaceService {
     func preparePayment(_ garmentIDs: [String], details: CheckoutDetails) async throws -> PaymentPreparation {
         let quote = try await quote(garmentIDs)
         return PaymentPreparation(
-            paymentIntentID: nil,
-            clientSecret: nil, // pas de feuille Stripe en mode démo
+            paymentReference: nil,
+            checkoutURL: nil, // pas de page Stripe en mode démo : paiement simulé
             reservedIDs: garmentIDs,
             unavailable: [],
             totalCents: quote.total(for: details.deliveryMethod)
@@ -147,6 +147,8 @@ actor MockMarketplaceService: MarketplaceService {
     func completePayment(_ preparation: PaymentPreparation, details: CheckoutDetails) async throws -> PurchaseResult {
         try await purchase(preparation.reservedIDs, details: details)
     }
+
+    func isPaymentCompleted(_ preparation: PaymentPreparation) async -> Bool { true }
 
     func cancelPayment(_ preparation: PaymentPreparation) async {}
 

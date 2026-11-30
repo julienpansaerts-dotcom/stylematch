@@ -32,8 +32,8 @@ GitHub : elle n'est utilisée que par le serveur, qui la connaît déjà.
 Sur <https://dashboard.stripe.com>, active **Mode test** (en haut à droite), puis
 *Développeurs › Clés API* :
 
-- **Clé publiable** : `pk_test_…`
-- **Clé secrète** : `sk_test_…`
+- **Clé secrète** : `sk_test_…` (seule clé nécessaire : l'app ouvre la page de
+  paiement Stripe créée par le serveur, elle n'a besoin d'aucune clé Stripe).
 
 ## 3. GitHub : secrets et variables
 
@@ -55,8 +55,6 @@ Dans le dépôt : **Settings › Secrets and variables › Actions**.
 |---|---|
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
 | `SUPABASE_ANON_KEY` | la clé publishable / anon |
-| `STRIPE_PUBLISHABLE_KEY` | `pk_test_…` |
-| `APPLE_PAY_MERCHANT_ID` | facultatif, voir étape 8 |
 
 ## 4. Déployer le serveur
 
@@ -73,7 +71,7 @@ Il se relance tout seul à chaque modification du dossier `supabase/` sur `main`
 *Développeurs › Webhooks › Ajouter une destination* :
 
 - **URL** : l'URL du webhook ci-dessus
-- **Événements** : `payment_intent.succeeded` et `payment_intent.canceled`
+- **Événements** : `checkout.session.completed` et `checkout.session.expired`
 
 Copie le **secret de signature** (`whsec_…`) dans le secret GitHub
 `STRIPE_WEBHOOK_SECRET`, puis relance **Deploy backend**.
@@ -122,18 +120,11 @@ SMTP Settings*, par exemple Brevo ou Resend, gratuits pour démarrer).
    CVC quelconque. La commande apparaît dans *Profil › Mes commandes* et dans
    *Boutique › Commandes*.
 
-## 8. Apple Pay (facultatif)
+## 8. Apple Pay
 
-1. <https://developer.apple.com/account/resources/identifiers/list/merchant> ›
-   **+** › *Merchant IDs* › `merchant.stylematch`.
-2. Stripe › *Paramètres › Moyens de paiement › Apple Pay* › **Ajouter un nouveau
-   certificat** : télécharge le fichier CSR, envoie-le sur la page du Merchant ID
-   (*Apple Pay Payment Processing Certificate › Create Certificate*), puis renvoie
-   le certificat obtenu à Stripe.
-3. Sur l'identifiant **stylematch**, coche **Apple Pay Payment Processing** et
-   sélectionne `merchant.stylematch`.
-4. Variable GitHub `APPLE_PAY_MERCHANT_ID` = `merchant.stylematch`, puis relance
-   **TestFlight**. Le bouton Apple Pay apparaît dans la feuille de paiement.
+Le paiement se fait sur la page **Stripe Checkout**, qui propose Apple Pay
+automatiquement sur iPhone : rien à configurer côté Apple. Vérifie seulement que
+Apple Pay est activé dans Stripe › *Paramètres › Moyens de paiement*.
 
 ## 9. Passer en paiements réels
 

@@ -510,6 +510,11 @@ final class AppStore {
         }
     }
 
+    /// La commande a-t-elle été confirmée (webhook Stripe reçu) ?
+    func isPaymentCompleted(_ preparation: PaymentPreparation) async -> Bool {
+        await service.isPaymentCompleted(preparation)
+    }
+
     /// Feuille de paiement fermée sans payer : les pièces sont libérées.
     func abandonPayment(_ preparation: PaymentPreparation) async {
         payingIDs.subtract(preparation.reservedIDs)
