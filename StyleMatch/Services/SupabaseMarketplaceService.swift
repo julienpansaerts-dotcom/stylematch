@@ -132,8 +132,8 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
         let response: CreatePaymentResponse = try await invokeFunction("create-payment", body: body)
         let unavailable = try await garments(ids: response.unavailable)
         return PaymentPreparation(
-            paymentIntentID: response.payment_intent_id,
-            clientSecret: response.client_secret,
+            paymentReference: response.payment_reference,
+            checkoutURL: response.checkout_url.flatMap(URL.init(string:)),
             reservedIDs: response.reserved,
             unavailable: unavailable,
             totalCents: response.total_cents
@@ -141,14 +141,14 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
     }
 
     func completePayment(_ preparation: PaymentPreparation, details: CheckoutDetails) async throws -> PurchaseResult {
-        guard let paymentIntentID = preparation.paymentIntentID else {
+        guard let reference = preparation.paymentReference else {
             return PurchaseResult(order: nil, unavailable: preparation.unavailable)
         }
         // La commande est créée par le webhook Stripe : on l'attend quelques secondes.
         for _ in 0..<30 {
             let rows: [DBOrderRow] = try await call {
                 try await self.client.from("orders").select(DBOrderRow.columns)
-                    .eq("stripe_payment_intent", value: paymentIntentID).execute().value
+                    .eq("stripe_payment_intent", value: reference).execute().value
             }
             if let order = rows.first?.order {
                 let boughtIDs = Set(order.items.map(\.id))
@@ -161,9 +161,16 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
         throw MarketplaceError.paymentPending
     }
 
+    func isPaymentCompleted(_ preparation: PaymentPreparation) async -> Bool {
+        guard let reference = preparation.paymentReference else { return false }
+        let rows: [PartialOrderRow]? = try? await client.from("orders").select("id")
+            .eq("stripe_payment_intent", value: reference).execute().value
+        return !(rows ?? []).isEmpty
+    }
+
     func cancelPayment(_ preparation: PaymentPreparation) async {
-        guard let paymentIntentID = preparation.paymentIntentID else { return }
-        _ = try? await client.rpc("cancel_my_payment", params: ["p_payment_intent": paymentIntentID]).execute()
+        guard let reference = preparation.paymentReference else { return }
+        _ = try? await client.rpc("cancel_my_payment", params: ["p_payment_intent": reference]).execute()
     }
 
     // MARK: - Compte
@@ -472,8 +479,8 @@ private struct CreatePaymentBody: Encodable {
 }
 
 private struct CreatePaymentResponse: Decodable {
-    let payment_intent_id: String?
-    let client_secret: String?
+    let payment_reference: String?
+    let checkout_url: String?
     let reserved: [String]
     let unavailable: [String]
     let total_cents: Int

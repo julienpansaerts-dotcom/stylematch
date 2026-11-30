@@ -1,4 +1,3 @@
-import StripePaymentSheet
 import SwiftUI
 
 /// Feuille de paiement (achat express, achat d'une pièce ou de tout le panier).
@@ -13,15 +12,6 @@ struct CheckoutView: View {
     /// Montants calculés par le serveur (nil pendant le chargement).
     @State private var quote: PriceQuote?
     @State private var quoteError: String?
-    /// Paiement réservé en attente de la feuille Stripe.
-    @State private var pendingPayment: PendingPayment?
-    @State private var paymentSheet: PaymentSheet?
-    @State private var showPaymentSheet = false
-
-    private struct PendingPayment {
-        let preparation: PaymentPreparation
-        let details: CheckoutDetails
-    }
 
     var body: some View {
         NavigationStack {
@@ -44,15 +34,6 @@ struct CheckoutView: View {
             }
         }
         .interactiveDismissDisabled(isProcessing)
-        .background {
-            if let paymentSheet {
-                Color.clear.paymentSheet(
-                    isPresented: $showPaymentSheet,
-                    paymentSheet: paymentSheet,
-                    onCompletion: paymentSheetCompleted
-                )
-            }
-        }
     }
 
     private var title: String {
@@ -246,34 +227,25 @@ struct CheckoutView: View {
             case .finished(let result):
                 finish(result)
             case let .ready(preparation, details):
-                if let clientSecret = preparation.clientSecret {
-                    // Vrai paiement : feuille Stripe (carte / Apple Pay).
-                    pendingPayment = PendingPayment(preparation: preparation, details: details)
-                    paymentSheet = StripeCheckout.makeSheet(clientSecret: clientSecret, profile: store.profile)
-                    showPaymentSheet = true
-                } else {
-                    // Mode démo : pas de feuille, paiement simulé.
+                guard let checkoutURL = preparation.checkoutURL else {
+                    // Mode démo : pas de page Stripe, paiement simulé.
                     finish(await store.finishPayment(preparation, details: details))
+                    return
                 }
-            }
-        }
-    }
-
-    private func paymentSheetCompleted(_ result: PaymentSheetResult) {
-        guard let pending = pendingPayment else { return }
-        pendingPayment = nil
-        switch result {
-        case .completed:
-            Task { finish(await store.finishPayment(pending.preparation, details: pending.details)) }
-        case .canceled:
-            Task {
-                await store.abandonPayment(pending.preparation)
-                isProcessing = false
-            }
-        case .failed(let error):
-            Task {
-                await store.abandonPayment(pending.preparation)
-                finish(.failure(error.localizedDescription))
+                // Vrai paiement : page Stripe (carte / Apple Pay) dans une fenêtre Safari.
+                let result = await WebCheckout.present(checkoutURL) {
+                    await store.isPaymentCompleted(preparation)
+                }
+                switch result {
+                case .completed:
+                    finish(await store.finishPayment(preparation, details: details))
+                case .canceled:
+                    await store.abandonPayment(preparation)
+                    isProcessing = false
+                case .failed(let message):
+                    await store.abandonPayment(preparation)
+                    finish(.failure(message))
+                }
             }
         }
     }

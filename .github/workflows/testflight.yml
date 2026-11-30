@@ -21,8 +21,6 @@ jobs:
       # Configuration publique de l'app (Settings › Secrets and variables › Actions › Variables).
       SUPABASE_URL: ${{ vars.SUPABASE_URL }}
       SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
-      STRIPE_PUBLISHABLE_KEY: ${{ vars.STRIPE_PUBLISHABLE_KEY }}
-      APPLE_PAY_MERCHANT_ID: ${{ vars.APPLE_PAY_MERCHANT_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -68,7 +66,7 @@ jobs:
       - name: Sélectionner Xcode 26+
         run: .github/scripts/select-xcode.sh
 
-      - name: Configuration du backend (Supabase / Stripe)
+      - name: Configuration du backend (Supabase)
         run: .github/scripts/write-app-config.sh
 
       - name: Archiver (sans signature)
@@ -99,9 +97,6 @@ jobs:
           if [ -n "$SUPABASE_URL" ]; then
             # « Se connecter avec Apple » (activé sur l'identifiant de l'app, voir docs/PRODUCTION.md).
             extra="$extra<key>com.apple.developer.applesignin</key><array><string>Default</string></array>"
-          fi
-          if [ -n "$APPLE_PAY_MERCHANT_ID" ]; then
-            extra="$extra<key>com.apple.developer.in-app-payments</key><array><string>${APPLE_PAY_MERCHANT_ID}</string></array>"
           fi
           cat > "$entitlements" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>

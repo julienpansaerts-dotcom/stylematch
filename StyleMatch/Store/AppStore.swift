@@ -378,9 +378,13 @@ final class AppStore {
         }
     }
 
+    /// Retirer une pièce du panier = changer d'avis : elle n'est plus « likée »
+    /// et peut réapparaître dans la pile.
     func removeFromCart(_ garment: Garment) {
         cart.removeAll { $0.id == garment.id }
+        likedIDs.remove(garment.id)
         sendRemoveFromCart(garment.id)
+        sendForgetSwipe(garment.id)
     }
 
     private func sendSwipe(_ garmentID: String, _ direction: SwipeDirection) {
@@ -508,6 +512,11 @@ final class AppStore {
         } catch {
             return .failure(error.localizedDescription)
         }
+    }
+
+    /// La commande a-t-elle été confirmée (webhook Stripe reçu) ?
+    func isPaymentCompleted(_ preparation: PaymentPreparation) async -> Bool {
+        await service.isPaymentCompleted(preparation)
     }
 
     /// Feuille de paiement fermée sans payer : les pièces sont libérées.

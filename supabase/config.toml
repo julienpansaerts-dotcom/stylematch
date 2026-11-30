@@ -11,3 +11,7 @@ verify_jwt = true
 # vérifiée par la signature du webhook.
 [functions.stripe-webhook]
 verify_jwt = false
+
+# Page de retour de Stripe Checkout (ouverte dans le navigateur, sans session).
+[functions.checkout-return]
+verify_jwt = false

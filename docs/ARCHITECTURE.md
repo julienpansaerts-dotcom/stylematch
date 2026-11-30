@@ -98,14 +98,23 @@ le stockaient en clair dans `UserDefaults` sont migrées automatiquement au lanc
 ## Paiement
 
 1. L'app appelle l'Edge Function **`create-payment`** : elle **réserve** les pièces
-   15 minutes (`reserve_garments`) et crée un `PaymentIntent` Stripe du montant exact
-   calculé par la base (mêmes fonctions que le devis).
-2. L'app présente la **feuille de paiement Stripe** (carte ou Apple Pay).
-3. Stripe appelle le webhook **`stripe-webhook`** : `finalize_payment` marque les pièces
+   35 minutes (`reserve_garments`) et crée une session **Stripe Checkout** du montant
+   exact calculé par la base (mêmes fonctions que le devis), détaillée pièce par pièce.
+2. L'app ouvre la page de paiement Stripe (carte ou Apple Pay) dans une fenêtre
+   Safari intégrée (`WebCheckout`) et vérifie toutes les 2 secondes si la commande
+   existe ; elle ferme la fenêtre dès que c'est le cas.
+3. Stripe appelle le webhook **`stripe-webhook`** (`checkout.session.completed`) :
+   `finalize_payment` marque les pièces
    vendues, les retire de **tous** les paniers et crée la commande. Si une pièce a échappé
    à l'acheteur (réservation expirée puis rachetée), elle lui est remboursée.
-4. L'app attend la commande puis l'affiche. Paiement abandonné : `cancel_my_payment`
-   libère les pièces immédiatement (sinon elles se libèrent à l'expiration).
+4. L'app affiche la commande. Fenêtre fermée sans payer : `cancel_my_payment`
+   libère les pièces immédiatement ; session expirée : `checkout.session.expired`.
+
+> Pourquoi pas la feuille de paiement native du SDK Stripe ? Installée via Swift
+> Package Manager et distribuée par TestFlight, elle plantait à l'ouverture sur
+> iOS 27 : ses icônes étaient introuvables (image vide → contrainte de mise en
+> page infinie), alors qu'elles sont bien présentes dans l'archive. La page
+> hébergée évite le SDK et toutes ses ressources.
 
 Aucun numéro de carte ne transite par l'app ni par la base.
 

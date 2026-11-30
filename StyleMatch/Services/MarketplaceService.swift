@@ -29,9 +29,10 @@ struct PurchaseResult: Sendable {
 
 /// Paiement préparé : pièces réservées et montant exact.
 struct PaymentPreparation: Sendable {
-    let paymentIntentID: String?
-    /// Secret à passer à la feuille de paiement Stripe. `nil` = pas de feuille (mode démo).
-    let clientSecret: String?
+    /// Référence Stripe du paiement (session Checkout). `nil` en mode démo.
+    let paymentReference: String?
+    /// Page de paiement Stripe à ouvrir. `nil` = paiement simulé (mode démo).
+    let checkoutURL: URL?
     let reservedIDs: [String]
     let unavailable: [Garment]
     let totalCents: Int
@@ -151,6 +152,8 @@ protocol MarketplaceService: Sendable {
     func preparePayment(_ garmentIDs: [String], details: CheckoutDetails) async throws -> PaymentPreparation
     /// Après paiement : attend la commande créée par le serveur.
     func completePayment(_ preparation: PaymentPreparation, details: CheckoutDetails) async throws -> PurchaseResult
+    /// La commande de ce paiement a-t-elle été créée par le serveur ?
+    func isPaymentCompleted(_ preparation: PaymentPreparation) async -> Bool
     /// Paiement abandonné : libère les pièces réservées.
     func cancelPayment(_ preparation: PaymentPreparation) async
 

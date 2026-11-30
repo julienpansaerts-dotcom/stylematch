@@ -8,7 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		5A1F00000000000000000201 /* Supabase in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1F00000000000000000203 /* Supabase */; };
-		5A1F00000000000000000202 /* StripePaymentSheet in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1F00000000000000000204 /* StripePaymentSheet */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -45,7 +44,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				5A1F00000000000000000201 /* Supabase in Frameworks */,
-				5A1F00000000000000000202 /* StripePaymentSheet in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -98,7 +96,6 @@
 			name = StyleMatch;
 			packageProductDependencies = (
 				5A1F00000000000000000203 /* Supabase */,
-				5A1F00000000000000000204 /* StripePaymentSheet */,
 			);
 			productName = StyleMatch;
 			productReference = 5A1F00000000000000000001 /* StyleMatch.app */;
@@ -158,7 +155,6 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				5A1F00000000000000000205 /* XCRemoteSwiftPackageReference "supabase-swift" */,
-				5A1F00000000000000000206 /* XCRemoteSwiftPackageReference "stripe-ios-spm" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5A1F00000000000000000005 /* Products */;
@@ -416,14 +412,6 @@
 				version = 2.55.4;
 			};
 		};
-		5A1F00000000000000000206 /* XCRemoteSwiftPackageReference "stripe-ios-spm" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/stripe/stripe-ios-spm";
-			requirement = {
-				kind = exactVersion;
-				version = 26.14.0;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -431,11 +419,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5A1F00000000000000000205 /* XCRemoteSwiftPackageReference "supabase-swift" */;
 			productName = Supabase;
-		};
-		5A1F00000000000000000204 /* StripePaymentSheet */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5A1F00000000000000000206 /* XCRemoteSwiftPackageReference "stripe-ios-spm" */;
-			productName = StripePaymentSheet;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
