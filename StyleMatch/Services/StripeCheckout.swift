@@ -12,6 +12,11 @@ enum StripeCheckout {
         var configuration = PaymentSheet.Configuration()
         configuration.merchantDisplayName = "StyleMatch"
         configuration.allowsDelayedPaymentMethods = false
+        // Pas de Link (service de paiement enregistré de Stripe) : ses onglets
+        // « Banque » / « Link » n'ont pas d'icône dans stripe-ios 26.14 (image de
+        // taille 0) et faisaient planter la feuille de paiement. Carte et
+        // Apple Pay restent disponibles.
+        configuration.link.display = .never
         if !AppConfig.applePayMerchantID.isEmpty {
             configuration.applePay = .init(merchantId: AppConfig.applePayMerchantID, merchantCountryCode: "FR")
         }
