@@ -26,4 +26,30 @@ enum StripeCheckout {
 
         return PaymentSheet(paymentIntentClientSecret: clientSecret, configuration: configuration)
     }
+
+    /// Présente la feuille par-dessus l'écran affiché et attend le résultat.
+    ///
+    /// On n'utilise pas le modificateur SwiftUI `.paymentSheet(isPresented:)` :
+    /// il ne s'ouvre que si `isPresented` passe de false à true APRÈS la création
+    /// de la vue, ce qui n'arrive pas quand la feuille est créée au même moment
+    /// (la feuille ne s'ouvrait jamais et l'app restait sur « Paiement en cours »).
+    @MainActor
+    static func present(_ sheet: PaymentSheet) async -> PaymentSheetResult {
+        guard let presenter = topViewController() else {
+            return .failed(error: MarketplaceError.server("Impossible d'afficher la page de paiement. Réessaie."))
+        }
+        return await sheet.present(from: presenter)
+    }
+
+    @MainActor
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
 }
