@@ -378,9 +378,13 @@ final class AppStore {
         }
     }
 
+    /// Retirer une pièce du panier = changer d'avis : elle n'est plus « likée »
+    /// et peut réapparaître dans la pile.
     func removeFromCart(_ garment: Garment) {
         cart.removeAll { $0.id == garment.id }
+        likedIDs.remove(garment.id)
         sendRemoveFromCart(garment.id)
+        sendForgetSwipe(garment.id)
     }
 
     private func sendSwipe(_ garmentID: String, _ direction: SwipeDirection) {

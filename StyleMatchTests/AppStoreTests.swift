@@ -116,6 +116,23 @@ struct AppStoreTests {
         #expect(other.passedCount == 1)
     }
 
+    @Test("Retirer une pièce du panier la remet dans la pile")
+    func removedFromCartCanComeBack() async throws {
+        let base = MockMarketplaceService.instant()
+        let store = AppStore(service: base, persistence: .ephemeral())
+        await store.start()
+        let garment = try #require(store.deck.first)
+
+        store.swipe(garment, .right)
+        await store.waitForPendingCartOperations()
+        store.removeFromCart(try #require(store.cart.first))
+        await store.waitForPendingCartOperations()
+
+        #expect(try await base.swipeHistory().liked.isEmpty)
+        await store.reloadDeck()
+        #expect(store.deck.contains { $0.id == garment.id })
+    }
+
     // MARK: Paiement
 
     @Test("Acheter tout le panier crée la commande et vide le panier")
