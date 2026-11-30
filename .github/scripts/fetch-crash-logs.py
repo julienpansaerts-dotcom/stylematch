@@ -55,10 +55,7 @@ def main() -> None:
     for crash in crashes:
         attrs = crash.get("attributes", {})
         print("=" * 80)
-        build = get(f"betaFeedbackCrashSubmissions/{crash['id']}/build", bearer).get("data") or {}
-        version = build.get("attributes", {}).get("version", "?")
-        print(f"Plantage du {attrs.get('createdDate')} · build {version} "
-              f"· {attrs.get('deviceModel')} iOS {attrs.get('osVersion')}")
+        print(f"Plantage du {attrs.get('createdDate')} · {attrs.get('deviceModel')} iOS {attrs.get('osVersion')}")
         if attrs.get("comment"):
             print(f"Commentaire : {attrs['comment']}")
         log = get(f"betaFeedbackCrashSubmissions/{crash['id']}/crashLog", bearer)
