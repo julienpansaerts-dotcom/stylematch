@@ -88,6 +88,33 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             archive
 
+      - name: Vérifier les ressources Stripe dans l'archive
+        run: |
+          app="$ARCHIVE_PATH/Products/Applications/StyleMatch.app"
+          ls "$app" | grep -i "\.bundle$" || true
+          for name in Stripe_StripePaymentSheet Stripe_StripeUICore Stripe_StripePaymentsUI; do
+            car="$app/$name.bundle/Assets.car"
+            if [ ! -f "$car" ]; then
+              echo "::warning::$car absent"
+              continue
+            fi
+            xcrun --sdk iphoneos assetutil --info "$car" > "$RUNNER_TEMP/$name.json" 2>/dev/null || true
+            python3 - "$RUNNER_TEMP/$name.json" "$name" <<'PY'
+          import json, sys
+          path, name = sys.argv[1:3]
+          try:
+              items = json.load(open(path))
+          except Exception as error:
+              print(f"{name}: lecture impossible ({error})")
+              sys.exit(0)
+          names = sorted({i.get("Name") for i in items if isinstance(i, dict) and i.get("Name")})
+          print(f"{name}: {len(names)} images")
+          for wanted in ("icon-pm-card", "icon-pm-card-outlined"):
+              matches = [i for i in items if isinstance(i, dict) and i.get("Name") == wanted]
+              print(f"  {wanted}: {len(matches)} rendu(s) {[ (m.get('AssetType'), m.get('PixelWidth'), m.get('PixelHeight'), m.get('Scale')) for m in matches ]}")
+          PY
+          done
+
       - name: Signature ad hoc de l'archive
         # La clé API ne sait pas signer un « archive » : on signe ad hoc, puis
         # l'export ci-dessous re-signe pour l'App Store via les certificats
