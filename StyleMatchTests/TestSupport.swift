@@ -94,8 +94,13 @@ actor DelayedService: MarketplaceService {
     func orders() async throws -> [Order] { try await base.orders() }
     func events() async -> AsyncStream<MarketplaceEvent> { await base.events() }
 
+    func shopSettings() async throws -> ShopSettings { try await base.shopSettings() }
+    func saveShopSettings(_ settings: ShopSettings) async throws { try await base.saveShopSettings(settings) }
+
     func adminCatalogue() async throws -> [Garment] { try await base.adminCatalogue() }
-    func saveGarment(_ draft: GarmentDraft) async throws -> Garment { try await base.saveGarment(draft) }
+    func saveGarment(_ draft: GarmentDraft, mode: GarmentSaveMode) async throws -> Garment {
+        try await base.saveGarment(draft, mode: mode)
+    }
     func setGarmentWithdrawn(_ garmentID: String, withdrawn: Bool) async throws {
         try await base.setGarmentWithdrawn(garmentID, withdrawn: withdrawn)
     }

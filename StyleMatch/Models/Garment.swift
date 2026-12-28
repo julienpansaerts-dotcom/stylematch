@@ -172,14 +172,52 @@ enum PhotoSource: Hashable, Sendable {
 // MARK: - Vêtement
 
 enum GarmentStatus: String, Codable, Sendable {
-    case available, sold
+    case available
+    /// En cours de paiement par un autre acheteur : elle redevient disponible
+    /// si son paiement n'aboutit pas (réservation de 35 minutes au maximum).
+    case reserved
+    case sold
     /// Retirée de la vente par la boutique (visible uniquement dans l'onglet Boutique).
     case withdrawn
+    /// Fiche incomplète enregistrée par la boutique, invisible des clients.
+    case draft
+}
+
+/// Champs d'une fiche, pour signaler ce qui manque avant publication.
+enum GarmentField: String, CaseIterable, Hashable, Sendable {
+    case photos, title, summary, price, category, size, gender, condition, color
+
+    var label: String {
+        switch self {
+        case .photos: return "\(GarmentDraft.minPhotos) photos minimum"
+        case .title: return "le titre"
+        case .summary: return "le court descriptif"
+        case .price: return "le prix"
+        case .category: return "la catégorie"
+        case .size: return "la taille"
+        case .gender: return "le genre"
+        case .condition: return "l'état"
+        case .color: return "la couleur"
+        }
+    }
+
+    /// « Le titre », « 2 photos minimum »…
+    var capitalizedLabel: String {
+        label.prefix(1).uppercased() + String(label.dropFirst())
+    }
+}
+
+/// Réglages de la boutique, partagés par tous les clients.
+struct ShopSettings: Equatable, Sendable {
+    static let defaultHotThreshold = 8
+
+    var hotThreshold = ShopSettings.defaultHotThreshold
 }
 
 struct Garment: Identifiable, Hashable, Sendable {
     /// Nombre de personnes à partir duquel la pièce est considérée « HOT ».
-    static let hotThreshold = 8
+    /// Réglé par la boutique (`ShopSettings`) et mis à jour par `AppStore`.
+    nonisolated(unsafe) static var hotThreshold = ShopSettings.defaultHotThreshold
 
     let id: String
     var title: String
@@ -199,9 +237,14 @@ struct Garment: Identifiable, Hashable, Sendable {
     /// Nombre d'utilisateurs ayant ce vêtement dans leur panier.
     var cartCount: Int
     var status: GarmentStatus
+    /// Brouillon : champs encore vides (affichés avec des valeurs par défaut).
+    var missingFields: Set<GarmentField> = []
 
     var isHot: Bool { cartCount >= Garment.hotThreshold }
     var isAvailable: Bool { status == .available }
+    var isReserved: Bool { status == .reserved }
+    /// Vendue ou retirée : la pièce ne reviendra pas.
+    var isGone: Bool { status == .sold || status == .withdrawn }
 
     var sizeLabel: String {
         size == SizeCatalog.oneSize ? "Taille unique" : "Taille \(size)"

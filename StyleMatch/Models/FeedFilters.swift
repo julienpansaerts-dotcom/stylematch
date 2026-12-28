@@ -26,14 +26,10 @@ struct FeedFilters: Codable, Equatable, Sendable {
         return true
     }
 
-    /// Nombre de filtres actifs (pour la pastille sur le bouton).
+    /// Nombre de filtres actifs (pastille sur le bouton, SM-005) : chaque choix
+    /// compte (2 tailles + 1 genre = 3), la fourchette de prix compte pour 1.
     var activeCount: Int {
-        var count = 0
-        if !genders.isEmpty { count += 1 }
-        if !categories.isEmpty { count += 1 }
-        if !sizes.isEmpty { count += 1 }
-        if !conditions.isEmpty { count += 1 }
-        if !colors.isEmpty { count += 1 }
+        var count = genders.count + categories.count + sizes.count + conditions.count + colors.count
         if minPrice > 0 || maxPrice < FeedFilters.priceCeiling { count += 1 }
         if hotOnly { count += 1 }
         return count

@@ -29,6 +29,8 @@ struct CheckoutRequest: Identifiable {
 
 enum CheckoutOutcome {
     case success(order: Order, unavailable: [Garment])
+    /// Aucune pièce n'a pu être réservée : vendues, retirées, ou en cours
+    /// d'achat par quelqu'un d'autre (statut `.reserved`).
     case allUnavailable([Garment])
     /// Paiement accepté, commande pas encore confirmée par le serveur.
     case pending(String)
@@ -84,12 +86,23 @@ final class AppStore {
     private(set) var account: Account?
     private(set) var filters: FeedFilters
     private(set) var profile: UserProfile
+    /// Réglages de la boutique (seuil HOT), partagés par tous les clients.
+    private(set) var settings = ShopSettings()
+
+    // MARK: Boutique (onglet réservé au vendeur)
+    private(set) var adminGarments: [Garment] = []
+    private(set) var adminOrders: [Order] = []
+    private(set) var isLoadingAdmin = false
+    private(set) var adminError: String?
 
     // MARK: UI
     var notices: [Notice] = []
     var checkout: CheckoutRequest?
     /// Affiche l'écran de connexion (swipe droite / haut sans compte…).
     var showSignIn = false
+    var selectedTab: AppTab = .discover
+    /// Commande à afficher dans Profil (bouton « Voir ma commande »).
+    var orderToShow: String?
 
     init(
         service: any MarketplaceService,
@@ -103,8 +116,17 @@ final class AppStore {
         self.profile = persistence.loadProfile() ?? UserProfile()
     }
 
-    var isSignedIn: Bool { account != nil }
-    var isAdmin: Bool { account?.isAdmin ?? false }
+    /// Connecté ET, si la double authentification est activée, code saisi.
+    var isSignedIn: Bool {
+        guard let account else { return false }
+        return !account.needsMFACode
+    }
+    /// Compte de la boutique (affiche l'onglet Boutique).
+    var isAdmin: Bool { isSignedIn && (account?.isAdmin ?? false) }
+    /// La boutique doit avoir validé sa double authentification pour gérer le catalogue.
+    var isAdminUnlocked: Bool { isAdmin && (account?.isMFAVerified ?? false) }
+    /// Connecté mais le code de l'application d'authentification reste à saisir.
+    var needsMFACode: Bool { account?.needsMFACode ?? false }
     var usesExternalPaymentSheet: Bool { service.usesExternalPaymentSheet }
 
     // MARK: - Démarrage
@@ -117,6 +139,8 @@ final class AppStore {
                 self?.handle(event)
             }
         }
+
+        await loadSettings()
 
         // Le premier état de connexion est attendu pour charger les bonnes données.
         let accounts = await auth.accountChanges()
@@ -132,14 +156,24 @@ final class AppStore {
     }
 
     private func accountDidChange(_ newAccount: Account?) async {
+        let wasSignedIn = isSignedIn
         let changed = newAccount?.id != account?.id
         account = newAccount
-        guard changed || !hasLoadedOnce else { return }
+        // Données rechargées quand le compte change ou quand le code de double
+        // authentification vient d'être saisi.
+        guard changed || wasSignedIn != isSignedIn || !hasLoadedOnce else { return }
         hasLoadedOnce = true
         lastSwipe = nil
         lostItems = []
+        adminGarments = []
+        adminOrders = []
 
-        if newAccount != nil {
+        if newAccount?.needsMFACode == true {
+            // Session ouverte, mais le code de l'application d'authentification est requis.
+            showSignIn = true
+        }
+
+        if isSignedIn {
             if let history = try? await service.swipeHistory() {
                 passedIDs = history.passed
                 likedIDs = history.liked
@@ -158,6 +192,10 @@ final class AppStore {
     }
 
     func refreshCart() async {
+        guard isSignedIn else {
+            cart = []
+            return
+        }
         do {
             cart = try await service.cart()
             likedIDs.formUnion(cart.map(\.id))
@@ -167,6 +205,10 @@ final class AppStore {
     }
 
     func refreshOrders() async {
+        guard isSignedIn else {
+            orders = []
+            return
+        }
         do {
             orders = try await service.orders()
         } catch {
@@ -238,6 +280,7 @@ final class AppStore {
     func liveVersion(of garment: Garment) -> Garment {
         var result = deck.first(where: { $0.id == garment.id })
             ?? cart.first(where: { $0.id == garment.id })
+            ?? adminGarments.first(where: { $0.id == garment.id })
             ?? garment
         if soldIDs.contains(garment.id) { result.status = .sold }
         return result
@@ -249,7 +292,12 @@ final class AppStore {
 
     // MARK: - Swipe
 
+    private func liveStatus(of garment: Garment) -> GarmentStatus {
+        (deck.first { $0.id == garment.id } ?? cart.first { $0.id == garment.id } ?? garment).status
+    }
+
     func swipe(_ garment: Garment, _ direction: SwipeDirection) {
+        let wasReserved = liveStatus(of: garment) == .reserved
         deck.removeAll { $0.id == garment.id }
         defer { refillDeckIfNeeded() }
 
@@ -264,6 +312,16 @@ final class AppStore {
             // Panier et achat demandent un compte : la carte revient sur la pile.
             deck.insert(garment, at: 0)
             showSignIn = true
+            return
+        }
+
+        if direction != .left && wasReserved {
+            // Quelqu'un est en train de la payer : elle peut revenir, la carte reste.
+            var card = garment
+            card.status = .reserved
+            deck.insert(card, at: 0)
+            postReservedNotice(garment)
+            Haptics.warning()
             return
         }
 
@@ -369,8 +427,15 @@ final class AppStore {
             } catch {
                 self.cart.removeAll { $0.id == garment.id }
                 if (error as? MarketplaceError) == .alreadySold {
-                    self.soldIDs.insert(garment.id)
-                    self.post(Notice(kind: .soldOut, title: "Trop tard ! 💔", message: "« \(garment.title) » vient d'être vendu."))
+                    // Refusée : vendue… ou seulement en cours d'achat par quelqu'un d'autre.
+                    let fresh = try? await self.service.garments(ids: [garment.id]).first
+                    if fresh?.status == .reserved {
+                        self.likedIDs.remove(garment.id)
+                        self.postReservedNotice(garment)
+                    } else {
+                        self.soldIDs.insert(garment.id)
+                        self.post(Notice(kind: .soldOut, title: "Trop tard ! 💔", message: "« \(garment.title) » vient d'être vendu."))
+                    }
                 } else {
                     self.post(error)
                 }
@@ -481,7 +546,9 @@ final class AppStore {
         payingIDs.formUnion(ids)
         do {
             let preparation = try await service.preparePayment(ids, details: details)
-            markUnavailable(preparation.unavailable)
+            // Vendues ou retirées : perdues. Réservées par quelqu'un d'autre : peut-être plus tard.
+            markUnavailable(preparation.unavailable.filter { $0.status != .reserved })
+            applyStatuses(preparation.unavailable.filter { $0.status == .reserved })
             guard !preparation.reservedIDs.isEmpty else {
                 payingIDs.subtract(ids)
                 pendingBuyNow = nil
@@ -535,6 +602,37 @@ final class AppStore {
         }
     }
 
+    /// Met à jour le statut connu de pièces (pile, panier, boutique).
+    private func applyStatuses(_ garments: [Garment]) {
+        for garment in garments {
+            updateStatus(id: garment.id, status: garment.status)
+        }
+    }
+
+    private func updateStatus(id: String, status: GarmentStatus) {
+        if let index = deck.firstIndex(where: { $0.id == id }) { deck[index].status = status }
+        if let index = cart.firstIndex(where: { $0.id == id }) { cart[index].status = status }
+        if let index = adminGarments.firstIndex(where: { $0.id == id }) {
+            adminGarments[index].status = status
+            if status != .draft { adminGarments[index].missingFields = [] }
+        }
+    }
+
+    private func postReservedNotice(_ garment: Garment) {
+        post(Notice(
+            kind: .info,
+            title: "En cours d'achat ⏳",
+            message: "Quelqu'un est en train de payer « \(garment.title) ». Si son paiement n'aboutit pas, la pièce redevient disponible (au plus tard dans 35 minutes)."
+        ))
+    }
+
+    /// Ferme le paiement et ouvre la commande dans Profil (SM-017).
+    func showOrder(_ orderID: String) {
+        checkout = nil
+        selectedTab = .profile
+        orderToShow = orderID
+    }
+
     private func markUnavailable(_ garments: [Garment]) {
         let ids = Set(garments.map(\.id))
         guard !ids.isEmpty else { return }
@@ -576,6 +674,28 @@ final class AppStore {
         persistence.saveFilters(newFilters)
         lastSwipe = nil
         await reloadDeck()
+    }
+
+    // MARK: - Réglages de la boutique
+
+    func loadSettings() async {
+        guard let loaded = try? await service.shopSettings() else { return }
+        apply(loaded)
+    }
+
+    func saveShopSettings(_ newSettings: ShopSettings) async throws {
+        try await service.saveShopSettings(newSettings)
+        apply(newSettings)
+    }
+
+    private func apply(_ newSettings: ShopSettings) {
+        settings = newSettings
+        guard Garment.hotThreshold != newSettings.hotThreshold else { return }
+        Garment.hotThreshold = newSettings.hotThreshold
+        // Les badges HOT dépendent du seuil : on redessine les listes.
+        deck = deck
+        cart = cart
+        adminGarments = adminGarments
     }
 
     func updateProfile(_ newProfile: UserProfile) {
@@ -623,6 +743,24 @@ final class AppStore {
         try await auth.verifyEmailCode(email: email, code: code)
     }
 
+    // MARK: - Double authentification
+
+    func startMFAEnrollment() async throws -> MFAEnrollment {
+        try await auth.startMFAEnrollment()
+    }
+
+    func confirmMFAEnrollment(_ enrollment: MFAEnrollment, code: String) async throws {
+        try await auth.confirmMFAEnrollment(enrollment, code: code.filter(\.isNumber))
+    }
+
+    func verifyMFA(code: String) async throws {
+        try await auth.verifyMFA(code: code.filter(\.isNumber))
+    }
+
+    func disableMFA() async throws {
+        try await auth.disableMFA()
+    }
+
     func signOut() async {
         do {
             try await auth.signOut()
@@ -649,14 +787,48 @@ final class AppStore {
 
     // MARK: - Boutique
 
-    func adminCatalogue() async throws -> [Garment] { try await service.adminCatalogue() }
-    func saveGarment(_ draft: GarmentDraft) async throws -> Garment { try await service.saveGarment(draft) }
+    func reloadAdmin() async {
+        guard isAdminUnlocked else { return }
+        isLoadingAdmin = true
+        defer { isLoadingAdmin = false }
+        do {
+            async let catalogue = service.adminCatalogue()
+            async let orders = service.adminOrders()
+            adminGarments = try await catalogue
+            adminOrders = try await orders
+            adminError = nil
+        } catch {
+            adminError = error.localizedDescription
+        }
+    }
+
+    func saveGarment(_ draft: GarmentDraft, mode: GarmentSaveMode) async throws -> Garment {
+        let saved = try await service.saveGarment(draft, mode: mode)
+        if let index = adminGarments.firstIndex(where: { $0.id == saved.id }) {
+            adminGarments[index] = saved
+        } else {
+            adminGarments.insert(saved, at: 0)
+        }
+        return saved
+    }
+
     func setGarmentWithdrawn(_ id: String, withdrawn: Bool) async throws {
         try await service.setGarmentWithdrawn(id, withdrawn: withdrawn)
+        updateStatus(id: id, status: withdrawn ? .withdrawn : .available)
     }
-    func adminOrders() async throws -> [Order] { try await service.adminOrders() }
+
     func updateOrder(_ id: String, status: OrderStatus, trackingNumber: String?) async throws -> Order {
-        try await service.updateOrder(id, status: status, trackingNumber: trackingNumber)
+        let updated = try await service.updateOrder(id, status: status, trackingNumber: trackingNumber)
+        upsertAdminOrder(updated)
+        return updated
+    }
+
+    private func upsertAdminOrder(_ order: Order) {
+        if let index = adminOrders.firstIndex(where: { $0.id == order.id }) {
+            adminOrders[index] = order
+        } else {
+            adminOrders.insert(order, at: 0)
+        }
     }
 
     func setDeliveryMethod(_ method: DeliveryMethod) {
@@ -669,6 +841,12 @@ final class AppStore {
 
     private func handle(_ event: MarketplaceEvent) {
         switch event {
+        case let .garmentStatusChanged(id, status):
+            updateStatus(id: id, status: status)
+
+        case .settingsChanged(let newSettings):
+            apply(newSettings)
+
         case let .garmentSold(id, title, byCurrentUser):
             soldIDs.insert(id)
             if let index = deck.firstIndex(where: { $0.id == id }) {
@@ -702,8 +880,14 @@ final class AppStore {
             if let index = cart.firstIndex(where: { $0.id == id }) {
                 cart[index].cartCount = count
             }
+            if let index = adminGarments.firstIndex(where: { $0.id == id }) {
+                adminGarments[index].cartCount = count
+            }
 
         case let .orderUpdated(order):
+            if isAdminUnlocked { upsertAdminOrder(order) }
+            // La boutique reçoit toutes les commandes : seules les siennes vont dans « Mes commandes ».
+            guard let account, order.buyerID == account.id else { return }
             let previous = orders.first(where: { $0.id == order.id })?.status
             if let index = orders.firstIndex(where: { $0.id == order.id }) {
                 orders[index] = order

@@ -45,6 +45,25 @@ enum MockCatalogue {
         }
     }
 
+    /// Pièce factice pour les lignes « fantômes » pendant un chargement.
+    static let placeholderGarment = Garment(
+        id: "placeholder",
+        title: "Chargement de la pièce",
+        brand: "Marque",
+        summary: "",
+        details: "",
+        measurements: nil,
+        size: "M",
+        gender: .unisex,
+        category: .tshirts,
+        condition: .good,
+        color: .grey,
+        priceCents: 1000,
+        photos: [],
+        cartCount: 0,
+        status: .available
+    )
+
     static func makePastOrders() -> [Order] {
         let date = Calendar.current.date(byAdding: .day, value: -12, to: Date()) ?? Date()
         let garment = Garment(
@@ -82,7 +101,9 @@ enum MockCatalogue {
                 paymentSummary: "Visa •••• 4242",
                 trackingNumber: "8R482913377FR",
                 status: .delivered,
-                timeline: timeline
+                timeline: timeline,
+                buyerName: "Camille Martin",
+                buyerID: DemoAuthProvider.demoAccount.id
             )
         ]
     }

@@ -35,6 +35,13 @@ struct GarmentCardView: View {
         .overlay {
             if garment.status == .sold { soldOverlay }
         }
+        .overlay(alignment: .top) {
+            if garment.isReserved {
+                ReservedBanner(compact: true)
+                    .padding(.top, 40)
+                    .allowsHitTesting(false)
+            }
+        }
         .toonCard(
             cornerRadius: cornerRadius,
             shadowOffset: 7,

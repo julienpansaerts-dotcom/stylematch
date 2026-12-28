@@ -11,9 +11,11 @@ struct DiscoverView: View {
 
             if store.deck.isEmpty {
                 if store.isLoadingDeck {
-                    Spacer()
-                    ProgressView("Chargement des pièces…")
-                    Spacer()
+                    // Carte fantôme à la place d'un écran de chargement (SM-013).
+                    SkeletonCard()
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .transition(.opacity)
                 } else {
                     emptyState
                 }
@@ -22,6 +24,7 @@ struct DiscoverView: View {
             }
         }
         .background(Color(.systemGroupedBackground))
+        .animation(.easeInOut(duration: 0.25), value: store.isLoadingDeck)
         .sheet(isPresented: $showFilters) {
             FiltersView()
         }
@@ -61,7 +64,7 @@ struct DiscoverView: View {
                     .frame(width: 44, height: 44)
                     .overlay(alignment: .topTrailing) { CountBadge(count: store.filters.activeCount) }
             }
-            .accessibilityLabel("Filtres")
+            .accessibilityLabel(store.filters.activeCount > 0 ? "Filtres, \(store.filters.activeCount) actifs" : "Filtres")
         }
         .tint(.primary)
         .padding(.horizontal, 12)
@@ -88,5 +91,40 @@ struct DiscoverView: View {
             Button("Modifier les filtres") { showFilters = true }
                 .buttonStyle(.bordered)
         }
+    }
+}
+
+/// Carte « fantôme » animée affichée pendant le chargement de la pile.
+struct SkeletonCard: View {
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .fill(Color(.secondarySystemBackground))
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Capsule().fill(Color(.tertiarySystemFill)).frame(width: 190, height: 22)
+                    Capsule().fill(Color(.tertiarySystemFill)).frame(width: 130, height: 14)
+                    HStack(spacing: 8) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            Capsule().fill(Color(.tertiarySystemFill)).frame(width: 60, height: 24)
+                        }
+                    }
+                }
+                .padding(22)
+            }
+            .overlay {
+                Image(systemName: "hanger")
+                    .font(.system(size: 56, weight: .bold))
+                    .foregroundStyle(Color(.tertiaryLabel))
+            }
+            .opacity(pulse ? 0.55 : 1)
+            .toonCard(cornerRadius: 26, shadowOffset: 7)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulse = true }
+            }
+            .accessibilityLabel("Chargement des pièces")
     }
 }

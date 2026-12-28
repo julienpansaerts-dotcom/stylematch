@@ -10,6 +10,8 @@ struct GarmentDetailView: View {
     var onAction: ((SwipeDirection) -> Void)?
 
     @State private var photoIndex = 0
+    /// Frais calculés par le serveur pour cette pièce seule.
+    @State private var quote: PriceQuote?
 
     private var live: Garment { store.liveVersion(of: garment) }
 
@@ -124,11 +126,32 @@ struct GarmentDetailView: View {
             Text("\(live.brand) · \(live.sizeLabel)")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            if !live.isAvailable {
+            if live.isReserved {
+                ReservedBanner()
+            } else if !live.isAvailable {
                 Label("Vendu", systemImage: "xmark.seal.fill")
                     .font(.headline)
                     .foregroundStyle(Theme.pass)
+            } else {
+                feesLine
             }
+        }
+    }
+
+    /// Frais affichés dès la fiche, avant le panier (SM-016).
+    private var feesLine: some View {
+        HStack(spacing: 4) {
+            if let quote {
+                Text("+ livraison dès \(Money.format(quote.shippingCents.values.min() ?? 0)) · protection acheteur \(Money.format(quote.serviceFeeCents))")
+            } else {
+                Text("+ livraison et protection acheteur, affichées avant le paiement")
+            }
+            InfoButton(label: "Détail des frais") { FeesExplanationView(quote: quote) }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .task(id: live.id) {
+            quote = try? await store.quote(for: [live])
         }
     }
 
@@ -140,8 +163,11 @@ struct GarmentDetailView: View {
                     .font(.title)
                     .foregroundStyle(Theme.hotRed)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Pièce HOT 🔥")
-                        .font(.headline)
+                    HStack {
+                        Text("Pièce HOT 🔥")
+                            .font(.headline)
+                        InfoButton(label: "C'est quoi HOT ?") { HotExplanationView() }
+                    }
                     Text("\(live.cartCount) personnes l'ont dans leur panier. Pièce unique : premier arrivé, premier servi !")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

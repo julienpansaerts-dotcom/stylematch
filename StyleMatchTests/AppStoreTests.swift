@@ -178,28 +178,195 @@ struct AppStoreTests {
 
     // MARK: Boutique
 
-    @Test("La boutique publie une pièce qui apparaît dans le fil")
-    func adminPublishesGarment() async throws {
-        let base = MockMarketplaceService.instant()
+    /// Fiche complète prête à publier.
+    private func completeDraft(title: String = "Gilet test") -> GarmentDraft {
+        var draft = GarmentDraft()
+        draft.title = title
+        draft.summary = "Gilet en laine, très bon état"
+        draft.priceEuros = "19,90"
+        draft.category = .knitwear
+        draft.size = "M"
+        draft.gender = .unisex
+        draft.condition = .veryGood
+        draft.color = .grey
+        draft.photos = [DraftPhoto(.local(Data([0xFF, 0xD8, 0xFF]))), DraftPhoto(.local(Data([0xFF, 0xD8, 0xFE])))]
+        return draft
+    }
+
+    /// Store de la boutique (compte démo) avec la double authentification activée.
+    private func unlockedAdminStore(_ base: MockMarketplaceService) async throws -> AppStore {
         let store = AppStore(service: base, persistence: .ephemeral())
         await store.start()
         #expect(store.isAdmin) // compte démo = boutique
+        #expect(!store.isAdminUnlocked) // SM-002 : 2FA obligatoire pour la boutique
+        let enrollment = try await store.startMFAEnrollment()
+        try await store.confirmMFAEnrollment(enrollment, code: DemoAuthProvider.demoMFACode)
+        #expect(store.isAdminUnlocked)
+        return store
+    }
 
-        var draft = GarmentDraft()
-        draft.title = "Gilet test"
-        draft.priceEuros = "19,90"
-        draft.category = .knitwear
-        draft.newPhotos = [Data([0xFF, 0xD8, 0xFF])]
+    @Test("La boutique publie une pièce qui apparaît dans le fil")
+    func adminPublishesGarment() async throws {
+        let base = MockMarketplaceService.instant()
+        let store = try await unlockedAdminStore(base)
+
+        let draft = completeDraft()
         #expect(draft.isValid)
         #expect(draft.priceCents == 1990)
 
-        let saved = try await store.saveGarment(draft)
+        let saved = try await store.saveGarment(draft, mode: .publish)
+        #expect(saved.status == .available)
         let feed = try await base.feed(filters: FeedFilters(), excluding: [], limit: 100)
         #expect(feed.first?.id == saved.id)
+        #expect(store.adminGarments.contains { $0.id == saved.id })
 
         try await store.setGarmentWithdrawn(saved.id, withdrawn: true)
         let after = try await base.feed(filters: FeedFilters(), excluding: [], limit: 100)
         #expect(!after.contains { $0.id == saved.id })
+    }
+
+    @Test("SM-032 / SM-033 : rien n'est présélectionné et la publication liste ce qui manque")
+    func publicationRequiresEveryField() async throws {
+        let empty = GarmentDraft()
+        #expect(empty.category == nil && empty.size == nil && empty.gender == nil)
+        #expect(empty.condition == nil && empty.color == nil)
+        #expect(empty.missingForPublish == [.photos, .title, .summary, .price, .category, .size, .gender, .condition, .color])
+
+        var draft = completeDraft()
+        draft.photos.removeLast()
+        draft.priceEuros = "abc"
+        #expect(draft.missingForPublish == [.photos, .price])
+        #expect(draft.priceError != nil)
+
+        let base = MockMarketplaceService.instant()
+        let store = try await unlockedAdminStore(base)
+        await #expect(throws: MarketplaceError.self) {
+            _ = try await store.saveGarment(draft, mode: .publish)
+        }
+    }
+
+    @Test("SM-036 : un brouillon incomplet est enregistré sans être visible des clients")
+    func draftStaysHidden() async throws {
+        let base = MockMarketplaceService.instant()
+        let store = try await unlockedAdminStore(base)
+
+        var draft = GarmentDraft()
+        draft.title = "Veste à finir"
+        #expect(draft.isWorthSavingAsDraft)
+        let saved = try await store.saveGarment(draft, mode: .draft)
+        #expect(saved.status == .draft)
+        #expect(saved.missingFields.contains(.category))
+
+        let feed = try await base.feed(filters: FeedFilters(), excluding: [], limit: 500)
+        #expect(!feed.contains { $0.id == saved.id })
+
+        // Reprise du brouillon puis publication.
+        var resumed = completeDraft(title: "Veste terminée")
+        resumed.id = saved.id
+        resumed.status = .draft
+        let published = try await store.saveGarment(resumed, mode: .publish)
+        #expect(published.status == .available)
+        let feedAfter = try await base.feed(filters: FeedFilters(), excluding: [], limit: 500)
+        #expect(feedAfter.contains { $0.id == saved.id })
+    }
+
+    @Test("SM-031 : une pièce vendue est verrouillée, la remise en vente crée une nouvelle fiche")
+    func soldGarmentIsLocked() async throws {
+        let base = MockMarketplaceService.instant()
+        let store = try await unlockedAdminStore(base)
+        let saved = try await store.saveGarment(completeDraft(), mode: .publish)
+        base.simulateExternalPurchase(of: saved.id)
+        try await Task.sleep(for: .milliseconds(50))
+
+        let sold = try #require(store.adminGarments.first { $0.id == saved.id })
+        #expect(sold.status == .sold) // T08 : « Vendue » dans la boutique sans actualiser
+        var edit = GarmentDraft(garment: sold)
+        #expect(edit.isLocked)
+        edit.title = "Nouveau titre"
+        await #expect(throws: MarketplaceError.self) {
+            _ = try await store.saveGarment(edit, mode: .publish)
+        }
+
+        let relisting = GarmentDraft.relisting(sold)
+        #expect(relisting.id == nil && relisting.status == nil)
+        #expect(relisting.photos.count == sold.photos.count)
+        let relisted = try await store.saveGarment(relisting, mode: .draft)
+        #expect(relisted.id != saved.id)
+        #expect(relisted.status == .draft)
+    }
+
+    @Test("SM-034 : photo principale, déplacement, remplacement et suppression")
+    func photoManagement() {
+        var draft = completeDraft()
+        draft.photos.append(DraftPhoto(.local(Data([0x01]))))
+        let ids = draft.photos.map(\.id)
+
+        draft.makeMain(ids[2])
+        #expect(draft.photos.map(\.id) == [ids[2], ids[0], ids[1]])
+        draft.move(ids[2], by: 1)
+        #expect(draft.photos.map(\.id) == [ids[0], ids[2], ids[1]])
+        draft.move(ids[1], by: 1) // déjà en dernier : rien ne bouge
+        #expect(draft.photos.map(\.id) == [ids[0], ids[2], ids[1]])
+        draft.replace(ids[0], with: Data([0x02]))
+        #expect(draft.photos.first?.content == .local(Data([0x02])))
+        #expect(draft.photos.first?.id == ids[0])
+        draft.remove(ids[2])
+        #expect(draft.photoCount == 2)
+    }
+
+    @Test("SM-009 : le seuil HOT réglé par la boutique s'applique partout")
+    func hotThresholdIsConfigurable() async throws {
+        let base = MockMarketplaceService.instant()
+        let store = try await unlockedAdminStore(base)
+        let original = store.settings.hotThreshold
+        defer { Garment.hotThreshold = original }
+
+        try await store.saveShopSettings(ShopSettings(hotThreshold: 2))
+        #expect(store.settings.hotThreshold == 2)
+        #expect(Garment.hotThreshold == 2)
+        var garment = try #require(store.deck.first)
+        garment.cartCount = 2
+        #expect(garment.isHot)
+        garment.cartCount = 1
+        #expect(!garment.isHot)
+    }
+
+    // MARK: Réservations (T01 / T02)
+
+    @Test("T02 : une pièce en cours d'achat par quelqu'un d'autre reste dans la pile, marquée « en cours d'achat »")
+    func reservedGarmentCannotBeAdded() async throws {
+        let base = MockMarketplaceService.instant()
+        let store = AppStore(service: base, persistence: .ephemeral())
+        await store.start()
+        let garment = try #require(store.deck.first)
+
+        base.simulateExternalReservation(of: garment.id, reserved: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.deck.first?.status == .reserved)
+
+        store.swipe(try #require(store.deck.first), .right)
+        await store.waitForPendingCartOperations()
+        #expect(store.cart.isEmpty)
+        #expect(store.deck.first?.id == garment.id)
+        #expect(store.deck.first?.isReserved == true)
+
+        // T01 : le paiement de l'autre est abandonné, la pièce redevient disponible.
+        base.simulateExternalReservation(of: garment.id, reserved: false)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.deck.first?.status == .available)
+    }
+
+    // MARK: Après l'achat (SM-017)
+
+    @Test("SM-017 : « Voir ma commande » ouvre la commande dans le profil")
+    func showOrderAfterPurchase() async throws {
+        let base = MockMarketplaceService.instant()
+        let store = AppStore(service: base, persistence: .ephemeral())
+        await store.start()
+        store.showOrder("order-42")
+        #expect(store.selectedTab == .profile)
+        #expect(store.orderToShow == "order-42")
+        #expect(store.checkout == nil)
     }
 
     // MARK: Panier dynamique

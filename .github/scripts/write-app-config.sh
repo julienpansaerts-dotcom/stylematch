@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Écrit StyleMatch/Config/AppConfig.swift à partir des variables d'environnement
-# SUPABASE_URL, SUPABASE_ANON_KEY.
+# SUPABASE_URL, SUPABASE_ANON_KEY, SUPPORT_EMAIL.
 # Une variable vide laisse la valeur actuelle du fichier.
 set -euo pipefail
 file="StyleMatch/Config/AppConfig.swift"
@@ -23,6 +23,7 @@ PY
 
 set_value supabaseURL "${SUPABASE_URL:-}"
 set_value supabaseAnonKey "${SUPABASE_ANON_KEY:-}"
+set_value supportEmail "${SUPPORT_EMAIL:-}"
 
 if grep -q 'static let supabaseURL = ""' "$file"; then
   echo "Backend non configuré : l'app sera en mode démo."

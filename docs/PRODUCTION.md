@@ -114,11 +114,34 @@ SMTP Settings*, par exemple Brevo ou Resend, gratuits pour démarrer).
 
    Si tu t'es connecté avec Apple en masquant ton e-mail, utilise l'adresse
    `…@privaterelay.appleid.com` affichée dans le Profil de l'app.
-4. Relance l'app : l'onglet **Boutique** apparaît. Publie tes premières pièces
-   (photos depuis l'iPhone).
+4. Relance l'app : l'onglet **Boutique** apparaît. Il demande d'activer la
+   **double authentification** (obligatoire pour la boutique, SM-002) :
+   touche « Activer », ajoute StyleMatch à une application d'authentification
+   (Mots de passe d'iOS, Google Authenticator, Authy…) et saisis le code affiché.
+   Publie ensuite tes premières pièces (photos depuis l'iPhone, 2 minimum).
+
+   > **Téléphone perdu ?** Dans Supabase › *SQL Editor*, supprime le facteur
+   > pour pouvoir le réactiver :
+   >
+   > ```sql
+   > delete from auth.mfa_factors
+   > where user_id = (select id from profiles where email = 'ton-email@exemple.com');
+   > ```
+   >
+   > Même commande pour un client qui a perdu son application, après avoir
+   > vérifié qu'il écrit bien depuis l'adresse e-mail de son compte.
+   >
+   > La double authentification « TOTP » est activée par défaut dans Supabase
+   > (*Authentication › Multi-Factor*). Ne la désactive pas.
 5. Achète une pièce avec la carte de test `4242 4242 4242 4242`, date future,
    CVC quelconque. La commande apparaît dans *Profil › Mes commandes* et dans
    *Boutique › Commandes*.
+
+### Adresse e-mail du support (facultatif)
+
+Ajoute la variable GitHub `SUPPORT_EMAIL` (onglet *Variables*) avec l'adresse
+où les clients peuvent t'écrire : un bouton « Écrire à la boutique » apparaît
+dans l'aide à la connexion de l'app.
 
 ## 8. Apple Pay
 

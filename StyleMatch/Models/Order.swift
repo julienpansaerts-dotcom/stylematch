@@ -52,6 +52,8 @@ struct Order: Identifiable, Hashable, Sendable {
     var timeline: [OrderStatusEvent]
     /// Destinataire (pour l'étiquette d'expédition côté boutique).
     var buyerName: String = ""
+    /// Compte de l'acheteur (nil si le compte a été supprimé).
+    var buyerID: String?
 
     var totalCents: Int { subtotalCents + shippingCents + serviceFeeCents }
     var carrier: String { deliveryMethod.carrier }
@@ -62,7 +64,26 @@ struct Order: Identifiable, Hashable, Sendable {
         Calendar.current.date(byAdding: .day, value: 3, to: createdAt) ?? createdAt
     }
 
+    /// Date réelle (la plus récente) à laquelle la commande est passée à cette étape.
     func date(of status: OrderStatus) -> Date? {
-        timeline.first { $0.status == status }?.date
+        timeline.last { $0.status == status }?.date
+    }
+
+    /// Étape franchie sans avoir été signalée (la boutique est passée directement
+    /// à une étape suivante) : affichée comme « non signalée », sans date inventée.
+    func wasSkipped(_ step: OrderStatus) -> Bool {
+        step < status && date(of: step) == nil
+    }
+
+    /// Page de suivi officielle du transporteur.
+    var trackingURL: URL? {
+        guard let trackingNumber, !trackingNumber.isEmpty,
+              let code = trackingNumber.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+        switch deliveryMethod {
+        case .home:
+            return URL(string: "https://www.laposte.fr/outils/suivre-vos-envois?code=\(code)")
+        case .relayPoint:
+            return URL(string: "https://www.mondialrelay.fr/suivi-de-colis/?numeroExpedition=\(code)")
+        }
     }
 }

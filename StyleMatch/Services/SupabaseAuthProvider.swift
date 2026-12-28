@@ -19,12 +19,16 @@ final class SupabaseAuthProvider: AuthProvider, @unchecked Sendable {
                     continue
                 }
                 let userID = session.user.id.uuidString.lowercased()
+                let factors = try? await client.auth.mfa.listFactors()
+                let level = try? await client.auth.mfa.getAuthenticatorAssuranceLevel()
                 let rows: [AdminFlag]? = try? await client.from("profiles").select("is_admin")
                     .eq("id", value: userID).execute().value
                 continuation.yield(Account(
                     id: userID,
                     email: session.user.email ?? "",
-                    isAdmin: rows?.first?.is_admin ?? false
+                    isAdmin: rows?.first?.is_admin ?? false,
+                    hasMFA: !(factors?.totp.isEmpty ?? true),
+                    isMFAVerified: level?.currentLevel == "aal2"
                 ))
             }
             continuation.finish()
@@ -63,6 +67,54 @@ final class SupabaseAuthProvider: AuthProvider, @unchecked Sendable {
     func deleteAccount() async throws {
         try await client.functions.invoke("delete-account", options: FunctionInvokeOptions(body: [String: String]()))
         try? await client.auth.signOut(scope: .local)
+    }
+
+    // MARK: - Double authentification (TOTP)
+
+    func startMFAEnrollment() async throws -> MFAEnrollment {
+        // Une inscription commencée puis abandonnée bloquerait la suivante.
+        let factors = try await client.auth.mfa.listFactors()
+        for factor in factors.all where factor.factorType == "totp" && factor.status == .unverified {
+            _ = try? await client.auth.mfa.unenroll(params: MFAUnenrollParams(factorId: factor.id))
+        }
+        let response = try await client.auth.mfa.enroll(
+            params: MFATotpEnrollParams(issuer: "StyleMatch", friendlyName: "StyleMatch \(Int(Date().timeIntervalSince1970))")
+        )
+        guard let totp = response.totp else { throw MarketplaceError.server("Inscription impossible, réessaie.") }
+        return MFAEnrollment(factorID: response.id, secret: totp.secret, uri: totp.uri)
+    }
+
+    func confirmMFAEnrollment(_ enrollment: MFAEnrollment, code: String) async throws {
+        try await challenge(factorID: enrollment.factorID, code: code)
+    }
+
+    func verifyMFA(code: String) async throws {
+        guard let factor = try await client.auth.mfa.listFactors().totp.first else {
+            throw MarketplaceError.server("Aucune application d'authentification n'est liée à ce compte.")
+        }
+        try await challenge(factorID: factor.id, code: code)
+    }
+
+    func disableMFA() async throws {
+        for factor in try await client.auth.mfa.listFactors().totp {
+            _ = try await client.auth.mfa.unenroll(params: MFAUnenrollParams(factorId: factor.id))
+        }
+        // Rafraîchit la session pour que l'app voie le changement.
+        _ = try? await client.auth.refreshSession()
+    }
+
+    private func challenge(factorID: String, code: String) async throws {
+        do {
+            try await client.auth.mfa.challengeAndVerify(
+                params: MFAChallengeAndVerifyParams(factorId: factorID, code: code.filter(\.isNumber))
+            )
+        } catch let error as AuthError {
+            throw MarketplaceError.server(
+                error.errorCode == .mfaVerificationFailed
+                    ? "Code incorrect ou expiré. Saisis le code affiché en ce moment dans ton application."
+                    : error.localizedDescription
+            )
+        }
     }
 }
 
