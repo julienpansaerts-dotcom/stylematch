@@ -275,7 +275,7 @@ struct AppStoreTests {
         let base = MockMarketplaceService.instant()
         let store = try await unlockedAdminStore(base)
         let saved = try await store.saveGarment(completeDraft(), mode: .publish)
-        base.simulateExternalPurchase(of: saved.id)
+        await base.simulateExternalPurchase(of: saved.id)
         try await Task.sleep(for: .milliseconds(50))
 
         let sold = try #require(store.adminGarments.first { $0.id == saved.id })
@@ -340,7 +340,7 @@ struct AppStoreTests {
         await store.start()
         let garment = try #require(store.deck.first)
 
-        base.simulateExternalReservation(of: garment.id, reserved: true)
+        await base.simulateExternalReservation(of: garment.id, reserved: true)
         try await Task.sleep(for: .milliseconds(50))
         #expect(store.deck.first?.status == .reserved)
 
@@ -351,7 +351,7 @@ struct AppStoreTests {
         #expect(store.deck.first?.isReserved == true)
 
         // T01 : le paiement de l'autre est abandonné, la pièce redevient disponible.
-        base.simulateExternalReservation(of: garment.id, reserved: false)
+        await base.simulateExternalReservation(of: garment.id, reserved: false)
         try await Task.sleep(for: .milliseconds(50))
         #expect(store.deck.first?.status == .available)
     }
