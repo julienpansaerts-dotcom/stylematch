@@ -201,6 +201,10 @@ struct AppStoreTests {
         #expect(!store.isAdminUnlocked) // SM-002 : 2FA obligatoire pour la boutique
         let enrollment = try await store.startMFAEnrollment()
         try await store.confirmMFAEnrollment(enrollment, code: DemoAuthProvider.demoMFACode)
+        // Le compte mis à jour arrive par le flux du fournisseur de connexion.
+        for _ in 0..<100 where !store.isAdminUnlocked {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(store.isAdminUnlocked)
         return store
     }
