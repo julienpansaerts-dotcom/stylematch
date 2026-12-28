@@ -91,6 +91,9 @@ struct CountBadge: View {
                 .padding(.horizontal, 5)
                 .frame(minWidth: 18, minHeight: 18)
                 .background(Theme.accent, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.ink, lineWidth: 1.5))
+                .offset(x: 4, y: -2)
+                .transition(.scale.combined(with: .opacity))
         }
     }
 }

@@ -6,6 +6,8 @@ struct CartView: View {
     var onBrowse: () -> Void = {}
 
     @State private var detailGarment: Garment?
+    /// Frais du panier calculés par le serveur (SM-016).
+    @State private var quote: PriceQuote?
 
     var body: some View {
         NavigationStack {
@@ -75,6 +77,9 @@ struct CartView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .task(id: store.cart.map(\.id)) {
+            quote = try? await store.quote(for: store.cart)
+        }
         .animation(.default, value: store.cart.map(\.id))
         .animation(.default, value: store.lostItems.map(\.id))
         .safeAreaInset(edge: .bottom) {
@@ -94,6 +99,19 @@ struct CartView: View {
                     .font(.headline)
                     .contentTransition(.numericText())
             }
+            // Frais annoncés avant le paiement (SM-016).
+            HStack(spacing: 4) {
+                if let quote, quote.subtotalCents > 0 {
+                    Text("+ livraison dès \(Money.format(quote.shippingCents.values.min() ?? 0)) · protection acheteur \(Money.format(quote.serviceFeeCents))")
+                        .contentTransition(.numericText())
+                } else {
+                    Text("+ livraison et protection acheteur")
+                }
+                Spacer()
+                InfoButton(label: "Détail des frais") { FeesExplanationView(quote: quote) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
             Button {
                 store.buyWholeCart()
             } label: {
@@ -154,7 +172,9 @@ struct CartRow: View {
                     .lineLimit(1)
                 Text(garment.formattedPrice)
                     .font(.subheadline.weight(.bold))
-                if garment.otherInterestedCount > 0 {
+                if garment.isReserved {
+                    ReservedBanner(compact: true)
+                } else if garment.otherInterestedCount > 0 {
                     Label(
                         garment.otherInterestedCount > 1
                             ? "\(garment.otherInterestedCount) autres la veulent"
@@ -173,6 +193,7 @@ struct CartRow: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .tint(Theme.accent)
+                .disabled(garment.isReserved)
         }
         .padding(.vertical, 4)
     }

@@ -17,22 +17,25 @@ insert into auth.users (id, email) values
     ('00000000-0000-0000-0000-0000000000b0', 'bob@test');
 select test_assert((select count(*) from profiles) = 3, 'un profil est créé à chaque inscription');
 update profiles set is_admin = true where id = '00000000-0000-0000-0000-00000000000a';
+-- La boutique a validé sa double authentification (session « aal2 »).
+insert into auth.mfa_factors (user_id, status) values ('00000000-0000-0000-0000-00000000000a', 'verified');
+select set_config('request.jwt.claims', '{"aal": "aal2"}', false);
 
 -- ---------------------------------------------------------------- Boutique
 set role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
-insert into garments (id, title, size, gender, category, condition, color, price_cents) values
-    ('10000000-0000-0000-0000-000000000001', 'Veste en jean', 'M', 'unisex', 'jackets', 'veryGood', 'blue', 6500),
-    ('10000000-0000-0000-0000-000000000002', 'Air Max 90', '42', 'men', 'shoes', 'veryGood', 'white', 8500),
-    ('10000000-0000-0000-0000-000000000003', 'Pièce retirée', 'S', 'women', 'dresses', 'good', 'red', 3000);
+insert into garments (id, title, summary, size, gender, category, condition, color, price_cents, photos) values
+    ('10000000-0000-0000-0000-000000000001', 'Veste en jean', 'Délavage clair', 'M', 'unisex', 'jackets', 'veryGood', 'blue', 6500, '{a.jpg,b.jpg}'),
+    ('10000000-0000-0000-0000-000000000002', 'Air Max 90', 'Comme neuves', '42', 'men', 'shoes', 'veryGood', 'white', 8500, '{a.jpg,b.jpg}'),
+    ('10000000-0000-0000-0000-000000000003', 'Pièce retirée', 'Robe rouge', 'S', 'women', 'dresses', 'good', 'red', 3000, '{a.jpg,b.jpg}');
 update garments set status = 'withdrawn' where id = '10000000-0000-0000-0000-000000000003';
 select test_assert(true, 'la boutique ajoute et retire des pièces');
 
 -- ---------------------------------------------------------------- Droits clients
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a1', false);
 do $$ begin
-    insert into garments (title, size, gender, category, condition, color, price_cents)
-    values ('Pirate', 'M', 'men', 'tshirts', 'good', 'black', 100);
+    insert into garments (title, summary, size, gender, category, condition, color, price_cents, photos)
+    values ('Pirate', 'x', 'M', 'men', 'tshirts', 'good', 'black', 100, '{a.jpg,b.jpg}');
     raise exception 'un client a pu ajouter une pièce';
 exception when insufficient_privilege then
     perform test_assert(true, 'un client ne peut pas ajouter de pièce');
@@ -191,6 +194,88 @@ update orders set status = 'shipped', tracking_number = '8R123FR' where number =
 reset role;
 select test_assert((select count(*) from order_events e join orders o on o.id = e.order_id where o.number = 'SM-000001') = 2,
                    'la boutique expédie et le suivi est historisé');
+
+-- ---------------------------------------------------------------- Lot 1 : brouillons et publication
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+insert into garments (id, title, status) values ('10000000-0000-0000-0000-000000000010', '', 'draft');
+select test_assert(true, 'la boutique enregistre un brouillon incomplet');
+do $$ begin
+    update garments set status = 'available', title = 'Chemise', price_cents = 2500, size = 'M', gender = 'men',
+                        category = 'shirts', condition = 'good', color = 'white', photos = '{a.jpg}'
+     where id = '10000000-0000-0000-0000-000000000010';
+    raise exception 'publié avec une seule photo';
+exception when check_violation then
+    perform test_assert(sqlerrm like '%court descriptif%2 photos minimum%', 'la publication liste ce qui manque : ' || sqlerrm);
+end $$;
+update garments set status = 'available', title = 'Chemise', summary = 'Oxford blanche', price_cents = 2500, size = 'M',
+                    gender = 'men', category = 'shirts', condition = 'good', color = 'white', photos = '{a.jpg,b.jpg}'
+ where id = '10000000-0000-0000-0000-000000000010';
+select test_assert((select status::text from garments where id = '10000000-0000-0000-0000-000000000010') = 'available',
+                   'un brouillon complet se publie');
+insert into garments (id, title, status) values ('10000000-0000-0000-0000-000000000011', 'Brouillon caché', 'draft');
+do $$ begin
+    insert into garments (title, status) values ('Vendue d''office', 'sold');
+    raise exception 'une pièce a été créée déjà vendue';
+exception when check_violation then
+    perform test_assert(true, 'une nouvelle pièce est brouillon ou publiée');
+end $$;
+
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b0', false);
+select test_assert(not exists (select 1 from garments where id = '10000000-0000-0000-0000-000000000011'),
+                   'un client ne voit pas les brouillons');
+select test_assert(not exists (select 1 from feed() where id = '10000000-0000-0000-0000-000000000011'),
+                   'les brouillons ne sont pas dans le fil');
+
+-- ---------------------------------------------------------------- Lot 1 : fiches vendues
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+do $$ begin
+    update garments set title = 'Renommée' where id = '10000000-0000-0000-0000-000000000001';
+    raise exception 'une fiche vendue a été modifiée';
+exception when check_violation then
+    perform test_assert(true, 'une fiche vendue est verrouillée');
+end $$;
+reset role;
+select test_assert((select snapshot ->> 'title' from order_items where garment_id = '10000000-0000-0000-0000-000000000001') = 'Veste en jean',
+                   'la commande garde une copie figée de la pièce');
+select test_assert((select snapshot ? 'reserved_by' from order_items where garment_id = '10000000-0000-0000-0000-000000000001') = false,
+                   'la copie ne contient pas les données de réservation');
+
+-- ---------------------------------------------------------------- Lot 1 : seuil HOT
+set role anon;
+select set_config('request.jwt.claim.sub', '', false);
+select test_assert((select hot_threshold from shop_settings) = 8, 'tout le monde lit le seuil HOT');
+reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b0', false);
+update shop_settings set hot_threshold = 1;
+select test_assert((select hot_threshold from shop_settings) = 8, 'un client ne change pas le seuil HOT');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+update shop_settings set hot_threshold = 5;
+select test_assert((select hot_threshold from shop_settings) = 5, 'la boutique règle le seuil HOT');
+
+-- ---------------------------------------------------------------- Lot 1 : double authentification
+select set_config('request.jwt.claims', '{"aal": "aal1"}', false);
+update shop_settings set hot_threshold = 3;
+select test_assert((select hot_threshold from shop_settings) = 5, 'sans code validé, la boutique perd ses droits');
+select test_assert(not exists (select 1 from garments where id = '10000000-0000-0000-0000-000000000011'),
+                   'sans code validé, la boutique ne voit plus les brouillons');
+select test_assert((select count(*) from profiles) = 0, 'sans code validé, aucun accès au profil si la double authentification est active');
+
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b0', false);
+insert into cart_items (user_id, garment_id) values (auth.uid(), '10000000-0000-0000-0000-000000000010');
+reset role;
+insert into auth.mfa_factors (user_id, status) values ('00000000-0000-0000-0000-0000000000b0', 'verified');
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b0', false);
+select test_assert((select count(*) from cart_items) = 0, 'un client protégé ne voit pas son panier avant le code');
+select set_config('request.jwt.claims', '{"aal": "aal2"}', false);
+select test_assert((select count(*) from cart_items) = 1, 'un client protégé retrouve son panier après le code');
+reset role;
+delete from auth.mfa_factors where user_id = '00000000-0000-0000-0000-0000000000b0';
+select test_assert(
+    (select count(*) from cart_items c where c.user_id = '00000000-0000-0000-0000-0000000000b0') = 1,
+    'le panier est conservé');
 
 -- ---------------------------------------------------------------- Suppression de compte
 delete from auth.users where id = '00000000-0000-0000-0000-0000000000a1';

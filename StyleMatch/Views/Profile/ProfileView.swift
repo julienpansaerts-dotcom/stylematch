@@ -7,6 +7,8 @@ struct ProfileView: View {
     @State private var isDeleting = false
 
     var body: some View {
+        @Bindable var store = store
+
         NavigationStack {
             Group {
                 if store.isSignedIn {
@@ -19,6 +21,10 @@ struct ProfileView: View {
                 }
             }
             .navigationTitle("Profil")
+            // « Voir ma commande » après un achat (SM-017).
+            .navigationDestination(item: $store.orderToShow) { orderID in
+                OrderDetailView(orderID: orderID)
+            }
         }
     }
 
@@ -81,6 +87,8 @@ struct ProfileView: View {
                     }
                     .disabled(store.passedCount == 0)
                 }
+
+                SecuritySection()
 
                 Section {
                     LabeledContent("Connecté avec", value: store.account?.email ?? "")

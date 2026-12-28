@@ -27,7 +27,23 @@ export async function requireUser(req: Request): Promise<User> {
   if (!token) throw new HttpError(401, "Connexion requise.");
   const { data, error } = await adminClient().auth.getUser(token);
   if (error || !data.user) throw new HttpError(401, "Session expirée, reconnecte-toi.");
+  // Double authentification activée : le code doit avoir été validé (session « aal2 »).
+  const hasVerifiedFactor = (data.user.factors ?? []).some((factor) => factor.status === "verified");
+  if (hasVerifiedFactor && tokenAssuranceLevel(token) !== "aal2") {
+    throw new HttpError(403, "Saisis le code de ton application d'authentification pour continuer.");
+  }
   return data.user;
+}
+
+/** Niveau d'authentification inscrit dans le jeton (« aal1 » ou « aal2 »). */
+function tokenAssuranceLevel(token: string): string | undefined {
+  try {
+    const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
+    return JSON.parse(atob(padded)).aal;
+  } catch {
+    return undefined;
+  }
 }
 
 export class HttpError extends Error {

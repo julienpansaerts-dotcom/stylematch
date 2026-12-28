@@ -19,6 +19,11 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
         return user.id.uuidString.lowercased()
     }
 
+    /// Compte qui regarde la pièce (une réservation à son nom n'est pas « réservée »).
+    private var viewerID: String? { client.auth.currentUser?.id.uuidString.lowercased() }
+
+    private func garment(_ row: GarmentRow) -> Garment { row.garment(viewer: viewerID) }
+
     // MARK: - Catalogue & swipe
 
     func feed(filters: FeedFilters, excluding: Set<String>, limit: Int) async throws -> [Garment] {
@@ -36,7 +41,7 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
             p_hot_threshold: Garment.hotThreshold
         )
         let rows: [GarmentRow] = try await call { try await self.client.rpc("feed", params: params).execute().value }
-        return rows.map(\.garment)
+        return rows.map(garment)
     }
 
     func garments(ids: [String]) async throws -> [Garment] {
@@ -44,7 +49,7 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
         let rows: [GarmentRow] = try await call {
             try await self.client.from("garments").select().in("id", values: ids).execute().value
         }
-        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.garment) })
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, garment($0)) })
         return ids.compactMap { byID[$0] }
     }
 
@@ -85,7 +90,7 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
             try await self.client.from("cart_items").select("garment:garments(*)")
                 .order("added_at", ascending: false).execute().value
         }
-        return rows.compactMap { $0.garment?.garment }
+        return rows.compactMap { $0.garment.map(garment) }
     }
 
     func addToCart(_ garmentID: String) async throws -> Garment {
@@ -185,6 +190,23 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
         return rows.map(\.order)
     }
 
+    // MARK: - Réglages
+
+    func shopSettings() async throws -> ShopSettings {
+        let rows: [SettingsRow] = try await call {
+            try await self.client.from("shop_settings").select("hot_threshold").limit(1).execute().value
+        }
+        return rows.first?.settings ?? ShopSettings()
+    }
+
+    func saveShopSettings(_ settings: ShopSettings) async throws {
+        try await call {
+            try await self.client.from("shop_settings")
+                .update(["hot_threshold": settings.hotThreshold], returning: .minimal)
+                .eq("id", value: 1).execute()
+        }
+    }
+
     func loadProfile() async throws -> UserProfile? {
         guard client.auth.currentUser != nil else { return nil }
         let rows: [ProfileRow] = try await call {
@@ -207,36 +229,55 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
         let (stream, continuation) = AsyncStream.makeStream(of: MarketplaceEvent.self)
         let channel = client.channel("stylematch-live-\(UUID().uuidString)")
         let garmentChanges = channel.postgresChange(UpdateAction.self, schema: "public", table: "garments")
-        let orderChanges = channel.postgresChange(UpdateAction.self, schema: "public", table: "orders")
+        let orderUpdates = channel.postgresChange(UpdateAction.self, schema: "public", table: "orders")
+        // Nouvelles commandes : la boutique les voit arriver en direct (T08).
+        let orderInserts = channel.postgresChange(InsertAction.self, schema: "public", table: "orders")
+        let settingsChanges = channel.postgresChange(UpdateAction.self, schema: "public", table: "shop_settings")
 
-        let garmentTask = Task { [decoder] in
+        let garmentTask = Task { [weak self, decoder] in
             for await change in garmentChanges {
-                guard let row = try? change.decodeRecord(as: GarmentRow.self, decoder: decoder) else { continue }
+                guard let self, let row = try? change.decodeRecord(as: GarmentRow.self, decoder: decoder) else { continue }
                 let old = try? change.decodeOldRecord(as: PartialGarmentRow.self, decoder: decoder)
-                if row.status == "sold" || row.status == "withdrawn" {
-                    if old?.status != row.status {
+                let garment = self.garment(row)
+                if old?.status != row.status {
+                    continuation.yield(.garmentStatusChanged(id: row.id, status: garment.status))
+                    if garment.isGone {
                         continuation.yield(.garmentSold(id: row.id, title: row.title, byCurrentUser: false))
                     }
-                } else {
-                    continuation.yield(.cartCountChanged(id: row.id, count: row.cart_count))
                 }
+                continuation.yield(.cartCountChanged(id: row.id, count: row.cart_count ?? 0))
             }
         }
-        let orderTask = Task { [weak self] in
-            for await change in orderChanges {
-                guard let self,
-                      let row = try? change.decodeRecord(as: PartialOrderRow.self, decoder: self.decoder),
-                      let order = try? await self.order(id: row.id) else { continue }
-                continuation.yield(.orderUpdated(order))
+        let orderUpdateTask = Task { [weak self] in
+            for await change in orderUpdates {
+                await self?.yieldOrder(change.record, to: continuation)
+            }
+        }
+        let orderInsertTask = Task { [weak self] in
+            for await change in orderInserts {
+                await self?.yieldOrder(change.record, to: continuation)
+            }
+        }
+        let settingsTask = Task { [decoder] in
+            for await change in settingsChanges {
+                guard let row = try? change.decodeRecord(as: SettingsRow.self, decoder: decoder) else { continue }
+                continuation.yield(.settingsChanged(row.settings))
             }
         }
         continuation.onTermination = { [client] _ in
             garmentTask.cancel()
-            orderTask.cancel()
+            orderUpdateTask.cancel()
+            orderInsertTask.cancel()
+            settingsTask.cancel()
             Task { await client.removeChannel(channel) }
         }
         Task { try? await channel.subscribeWithError() }
         return stream
+    }
+
+    private func yieldOrder(_ record: [String: AnyJSON], to continuation: AsyncStream<MarketplaceEvent>.Continuation) async {
+        guard case .string(let id)? = record["id"], let order = try? await order(id: id) else { return }
+        continuation.yield(.orderUpdated(order))
     }
 
     private func order(id: String) async throws -> Order? {
@@ -251,24 +292,41 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
         let rows: [GarmentRow] = try await call {
             try await self.client.from("garments").select().order("created_at", ascending: false).execute().value
         }
-        return rows.map(\.garment)
+        return rows.map(garment)
     }
 
-    func saveGarment(_ draft: GarmentDraft) async throws -> Garment {
-        guard let priceCents = draft.priceCents else { throw MarketplaceError.server("Prix invalide.") }
-        var photoURLs = draft.existingPhotos.map(\.absoluteString)
+    func saveGarment(_ draft: GarmentDraft, mode: GarmentSaveMode) async throws -> Garment {
+        if mode == .publish, !draft.isValid {
+            throw MarketplaceError.server("Pour publier la pièce, complète : \(draft.missingForPublish.map(\.label).joined(separator: ", ")).")
+        }
         let folder = draft.id ?? UUID().uuidString.lowercased()
-        for data in draft.newPhotos {
-            let path = "\(folder)/\(UUID().uuidString.lowercased()).jpg"
-            try await call {
-                _ = try await self.client.storage.from(self.photosBucket)
-                    .upload(path, data: data, options: FileOptions(contentType: "image/jpeg"))
+        // Photos dans l'ordre choisi : les nouvelles sont envoyées à leur place.
+        var photoURLs: [String] = []
+        for photo in draft.photos {
+            switch photo.content {
+            case .existing(.remote(let url)):
+                photoURLs.append(url.absoluteString)
+            case .existing(.placeholder):
+                continue
+            case .local(let data):
+                let path = "\(folder)/\(UUID().uuidString.lowercased()).jpg"
+                try await call {
+                    _ = try await self.client.storage.from(self.photosBucket)
+                        .upload(path, data: data, options: FileOptions(contentType: "image/jpeg"))
+                }
+                photoURLs.append(try client.storage.from(photosBucket).getPublicURL(path: path).absoluteString)
             }
-            let url = try client.storage.from(photosBucket).getPublicURL(path: path)
-            photoURLs.append(url.absoluteString)
         }
 
-        let fields = GarmentWrite(draft: draft, priceCents: priceCents, photos: photoURLs)
+        // Statut : brouillon, publication d'un brouillon, ou inchangé pour une pièce déjà en ligne.
+        let status: String?
+        switch (mode, draft.status) {
+        case (.draft, nil), (.draft, .draft?): status = "draft"
+        case (.publish, nil), (.publish, .draft?): status = "available"
+        default: status = nil
+        }
+
+        let fields = GarmentWrite(draft: draft, photos: photoURLs, status: status)
         let row: GarmentRow
         if let id = draft.id {
             row = try await call {
@@ -281,7 +339,7 @@ final class SupabaseMarketplaceService: MarketplaceService, @unchecked Sendable 
                     .select().single().execute().value
             }
         }
-        return row.garment
+        return garment(row)
     }
 
     func setGarmentWithdrawn(_ garmentID: String, withdrawn: Bool) async throws {
@@ -364,40 +422,84 @@ struct GarmentRow: Codable, Sendable {
     let summary: String
     let details: String
     let measurements: String?
-    let size: String
-    let gender: String
-    let category: String
-    let condition: String
-    let color: String
-    let price_cents: Int
+    // Facultatifs pour les brouillons (SM-036).
+    let size: String?
+    let gender: String?
+    let category: String?
+    let condition: String?
+    let color: String?
+    let price_cents: Int?
     let photos: [String]
     let status: String
-    let cart_count: Int
+    /// Absent des copies figées des commandes.
+    let cart_count: Int?
+    let reserved_by: String?
+    /// Texte brut : le format des dates diffère entre l'API et le temps réel.
+    let reserved_until: String?
 
-    var garment: Garment {
-        Garment(
+    /// - Parameter viewer: compte qui regarde. Une réservation à son nom, ou
+    ///   expirée, ne rend pas la pièce « réservée ».
+    func garment(viewer: String?) -> Garment {
+        var missing: Set<GarmentField> = []
+        if size == nil { missing.insert(.size) }
+        if gender.flatMap(Gender.init(rawValue:)) == nil { missing.insert(.gender) }
+        if category.flatMap(GarmentCategory.init(rawValue:)) == nil { missing.insert(.category) }
+        if condition.flatMap(GarmentCondition.init(rawValue:)) == nil { missing.insert(.condition) }
+        if color.flatMap(GarmentColor.init(rawValue:)) == nil { missing.insert(.color) }
+        if price_cents == nil { missing.insert(.price) }
+        return Garment(
             id: id,
             title: title,
             brand: brand,
             summary: summary,
             details: details,
             measurements: measurements,
-            size: size,
-            gender: Gender(rawValue: gender) ?? .unisex,
-            category: GarmentCategory(rawValue: category) ?? .accessories,
-            condition: GarmentCondition(rawValue: condition) ?? .good,
-            color: GarmentColor(rawValue: color) ?? .multicolor,
-            priceCents: price_cents,
+            size: size ?? "",
+            gender: gender.flatMap(Gender.init(rawValue:)) ?? .unisex,
+            category: category.flatMap(GarmentCategory.init(rawValue:)) ?? .accessories,
+            condition: condition.flatMap(GarmentCondition.init(rawValue:)) ?? .good,
+            color: color.flatMap(GarmentColor.init(rawValue:)) ?? .multicolor,
+            priceCents: price_cents ?? 0,
             photos: photos.compactMap(URL.init(string:)).map { .remote($0) },
-            cartCount: cart_count,
-            status: {
-                switch status {
-                case "sold": return .sold
-                case "withdrawn": return .withdrawn
-                default: return .available // « reserved » : en cours de paiement par quelqu'un
-                }
-            }()
+            cartCount: cart_count ?? 0,
+            status: mappedStatus(viewer: viewer),
+            missingFields: status == "draft" ? missing : []
         )
+    }
+
+    private func mappedStatus(viewer: String?) -> GarmentStatus {
+        switch status {
+        case "sold": return .sold
+        case "withdrawn": return .withdrawn
+        case "draft": return .draft
+        case "reserved":
+            // Date illisible : on considère la réservation comme toujours active.
+            let until = reserved_until.map { ServerDate.parse($0) ?? .distantFuture } ?? .distantPast
+            let expired = until < Date()
+            let mine = viewer != nil && reserved_by?.lowercased() == viewer
+            return expired || mine ? .available : .reserved
+        default: return .available
+        }
+    }
+}
+
+/// Lecture tolérante des dates PostgreSQL (« 2026-12-28T10:00:00.123456+00:00 »).
+enum ServerDate {
+    static func parse(_ text: String) -> Date? {
+        let normalized = text.replacingOccurrences(of: " ", with: "T")
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFraction.date(from: normalized) { return date }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let date = plain.date(from: normalized) { return date }
+        // Microsecondes (6 chiffres) : ramenées aux millisecondes.
+        if let regex = try? NSRegularExpression(pattern: #"\.(\d{3})\d+"#) {
+            let range = NSRange(normalized.startIndex..., in: normalized)
+            let trimmed = regex.stringByReplacingMatches(in: normalized, range: range, withTemplate: ".$1")
+            if let date = withFraction.date(from: trimmed) { return date }
+        }
+        return nil
     }
 }
 
@@ -412,27 +514,30 @@ private struct GarmentWrite: Encodable {
     let summary: String
     let details: String
     let measurements: String?
-    let size: String
-    let gender: String
-    let category: String
-    let condition: String
-    let color: String
-    let price_cents: Int
+    let size: String?
+    let gender: String?
+    let category: String?
+    let condition: String?
+    let color: String?
+    let price_cents: Int?
     let photos: [String]
+    /// nil : statut inchangé (le champ n'est pas envoyé).
+    let status: String?
 
-    init(draft: GarmentDraft, priceCents: Int, photos: [String]) {
+    init(draft: GarmentDraft, photos: [String], status: String?) {
         title = draft.title.trimmed
         brand = draft.brand.trimmed
         summary = draft.summary.trimmed
         details = draft.details.trimmed
         measurements = draft.measurements.trimmed.nilIfEmpty
         size = draft.size
-        gender = draft.gender.rawValue
-        category = draft.category.rawValue
-        condition = draft.condition.rawValue
-        color = draft.color.rawValue
-        price_cents = priceCents
+        gender = draft.gender?.rawValue
+        category = draft.category?.rawValue
+        condition = draft.condition?.rawValue
+        color = draft.color?.rawValue
+        price_cents = draft.priceCents
         self.photos = photos
+        self.status = status
     }
 
     func with(id: String) -> GarmentWrite {
@@ -440,6 +545,35 @@ private struct GarmentWrite: Encodable {
         copy.id = id
         return copy
     }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, brand, summary, details, measurements, size, gender, category, condition, color, price_cents, photos, status
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encode(brand, forKey: .brand)
+        try container.encode(summary, forKey: .summary)
+        try container.encode(details, forKey: .details)
+        // Les champs vides sont envoyés à null (brouillon incomplet).
+        try container.encode(measurements, forKey: .measurements)
+        try container.encode(size, forKey: .size)
+        try container.encode(gender, forKey: .gender)
+        try container.encode(category, forKey: .category)
+        try container.encode(condition, forKey: .condition)
+        try container.encode(color, forKey: .color)
+        try container.encode(price_cents, forKey: .price_cents)
+        try container.encode(photos, forKey: .photos)
+        try container.encodeIfPresent(status, forKey: .status)
+    }
+}
+
+private struct SettingsRow: Decodable {
+    let hot_threshold: Int
+
+    var settings: ShopSettings { ShopSettings(hotThreshold: hot_threshold) }
 }
 
 private struct SwipeRow: Decodable {
@@ -554,11 +688,20 @@ private struct OrderUpdate: Encodable {
 }
 
 private struct DBOrderRow: Decodable {
-    static let columns = "*, order_items(price_cents, garment:garments(*)), order_events(status, created_at)"
+    static let columns = "*, order_items(price_cents, snapshot, garment:garments(*)), order_events(status, created_at)"
 
     struct Item: Decodable {
         let price_cents: Int
+        /// Copie figée de la pièce au moment de l'achat (SM-031).
+        let snapshot: GarmentRow?
         let garment: GarmentRow?
+
+        var item: Garment? {
+            guard var garment = (snapshot ?? garment)?.garment(viewer: nil) else { return nil }
+            garment.priceCents = price_cents
+            garment.status = .sold
+            return garment
+        }
     }
 
     struct Event: Decodable {
@@ -576,6 +719,7 @@ private struct DBOrderRow: Decodable {
 
     let id: String
     let number: String
+    let buyer_id: String?
     let created_at: Date
     let subtotal_cents: Int
     let shipping_cents: Int
@@ -598,7 +742,7 @@ private struct DBOrderRow: Decodable {
             id: id,
             number: number,
             createdAt: created_at,
-            items: order_items.compactMap { $0.garment?.garment },
+            items: order_items.compactMap(\.item),
             subtotalCents: subtotal_cents,
             shippingCents: shipping_cents,
             serviceFeeCents: service_fee_cents,
@@ -615,7 +759,8 @@ private struct DBOrderRow: Decodable {
             trackingNumber: tracking_number,
             status: OrderStatus(serverValue: status) ?? .confirmed,
             timeline: timeline,
-            buyerName: buyer_name
+            buyerName: buyer_name,
+            buyerID: buyer_id?.lowercased()
         )
     }
 }

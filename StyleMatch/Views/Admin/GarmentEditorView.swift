@@ -3,97 +3,97 @@ import SwiftUI
 import UIKit
 
 /// Création / modification d'une pièce par la boutique.
+///
+/// - SM-031 : une pièce vendue s'affiche en lecture seule ; « Remettre en vente »
+///   crée une nouvelle fiche (l'historique de la commande reste intact).
+/// - SM-032 / SM-033 : aucun choix présélectionné, contrôles et messages avant publication.
+/// - SM-034 : photos réorganisables, remplaçables, photo principale, compteur.
+/// - SM-035 : boutons Suivant / Terminé, clavier adapté, défilement automatique.
+/// - SM-036 : enregistrement en brouillon, invisible des clients.
 struct GarmentEditorView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
     @State var draft: GarmentDraft
-    let onSaved: (Garment) -> Void
+    /// « Remettre en vente » une pièce vendue : ouvre une nouvelle fiche.
+    var onRelist: (GarmentDraft) -> Void = { _ in }
 
+    private enum Field: Hashable, CaseIterable {
+        case title, brand, price, summary, details, measurements
+    }
+
+    @FocusState private var focus: Field?
     @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var replacingPhotoID: UUID?
+    @State private var replacementItem: PhotosPickerItem?
     @State private var showCamera = false
     @State private var isSaving = false
     @State private var errorMessage: String?
+    /// Affiche les champs manquants (après une tentative de publication).
+    @State private var showValidation = false
 
-    private let maxPhotos = 8
+    private var isNew: Bool { draft.id == nil }
+    private var isDraft: Bool { draft.canSaveAsDraft }
 
     var body: some View {
         NavigationStack {
-            Form {
-                photosSection
-
-                Section("Infos principales") {
-                    TextField("Titre (ex. Veste en jean Type III)", text: $draft.title)
-                    TextField("Marque", text: $draft.brand)
-                    HStack {
-                        TextField("Prix", text: $draft.priceEuros)
-                            .keyboardType(.decimalPad)
-                        Text("€").foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                Form {
+                    if draft.isLocked {
+                        lockedSection
+                    }
+                    if showValidation && !draft.isValid && !draft.isLocked {
+                        validationSection.id("validation")
+                    }
+                    Group {
+                        photosSection
+                        mainSection
+                        descriptionSection
+                        characteristicsSection
+                    }
+                    .disabled(draft.isLocked)
+                    if let errorMessage {
+                        Section { Label(errorMessage, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.pass) }
+                            .id("error")
                     }
                 }
-
-                Section("Description") {
-                    TextField("Court descriptif (affiché sur la carte)", text: $draft.summary, axis: .vertical)
-                        .lineLimit(2...3)
-                    TextField("Description complète", text: $draft.details, axis: .vertical)
-                        .lineLimit(3...8)
-                    TextField("Mesures (ex. Épaules 46 cm · Longueur 62 cm)", text: $draft.measurements, axis: .vertical)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: focus) { _, field in
+                    guard let field else { return }
+                    withAnimation { proxy.scrollTo(field, anchor: .center) }
                 }
-
-                Section("Caractéristiques") {
-                    Picker("Catégorie", selection: $draft.category) {
-                        ForEach(GarmentCategory.allCases) { Text($0.label).tag($0) }
-                    }
-                    Picker("Taille", selection: $draft.size) {
-                        ForEach(sizeOptions, id: \.self) { size in
-                            Text(size == SizeCatalog.oneSize ? "Taille unique" : size).tag(size)
-                        }
-                    }
-                    Picker("Genre", selection: $draft.gender) {
-                        ForEach(Gender.allCases) { Text($0.label).tag($0) }
-                    }
-                    Picker("État", selection: $draft.condition) {
-                        ForEach(GarmentCondition.allCases) { Text($0.label).tag($0) }
-                    }
-                    Picker("Couleur", selection: $draft.color) {
-                        ForEach(GarmentColor.allCases) { Text($0.label).tag($0) }
-                    }
+                .onChange(of: showValidation) { _, shown in
+                    if shown { withAnimation { proxy.scrollTo("validation", anchor: .top) } }
                 }
-
-                if let errorMessage {
-                    Section { Text(errorMessage).foregroundStyle(Theme.pass) }
+                .onChange(of: errorMessage) { _, message in
+                    if message != nil { withAnimation { proxy.scrollTo("error", anchor: .center) } }
                 }
             }
-            .navigationTitle(draft.id == nil ? "Nouvelle pièce" : "Modifier la pièce")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Annuler") { dismiss() }.disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(draft.id == nil ? "Publier" : "Enregistrer", action: save)
-                        .fontWeight(.bold)
-                        .disabled(!draft.isValid || isSaving)
-                }
-            }
-            .overlay {
-                if isSaving {
-                    ProgressView("Envoi des photos…")
-                        .padding(24)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                }
-            }
+            .toolbar { toolbar }
             .interactiveDismissDisabled(isSaving)
             .onChange(of: draft.category) { _, _ in
-                if !sizeOptions.contains(draft.size) { draft.size = sizeOptions.first ?? "M" }
+                // Pas de taille choisie à la place de la boutique (SM-033).
+                if let size = draft.size, !sizeOptions.contains(size) { draft.size = nil }
             }
             .onChange(of: pickerItems) { _, items in
                 Task { await importPhotos(items) }
             }
+            .onChange(of: replacementItem) { _, item in
+                Task { await replacePhoto(with: item) }
+            }
+            .photosPicker(
+                isPresented: Binding(get: { replacingPhotoID != nil && replacementItem == nil }, set: { if !$0 { replacingPhotoID = nil } }),
+                selection: $replacementItem,
+                matching: .images
+            )
             .fullScreenCover(isPresented: $showCamera) {
                 CameraPicker(
                     onImage: { image in
-                        if let data = ImageProcessing.jpeg(from: image) { draft.newPhotos.append(data) }
+                        if let data = ImageProcessing.jpeg(from: image), draft.photoCount < GarmentDraft.maxPhotos {
+                            draft.photos.append(DraftPhoto(.local(data)))
+                        }
                     },
                     onDone: { showCamera = false }
                 )
@@ -102,31 +102,204 @@ struct GarmentEditorView: View {
         }
     }
 
-    // MARK: - Photos
+    private var title: String {
+        if draft.isLocked { return "Pièce vendue" }
+        if isNew { return "Nouvelle pièce" }
+        return draft.status == .draft ? "Brouillon" : "Modifier la pièce"
+    }
+
+    // MARK: - Barre d'outils
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button(draft.isLocked ? "Fermer" : "Annuler") { dismiss() }.disabled(isSaving)
+        }
+        if !draft.isLocked {
+            ToolbarItem(placement: .confirmationAction) {
+                if isSaving {
+                    ProgressView()
+                } else {
+                    Button(isDraft ? "Publier" : "Enregistrer") { save(.publish) }
+                        .fontWeight(.bold)
+                }
+            }
+            if isDraft {
+                ToolbarItem(placement: .bottomBar) {
+                    Button {
+                        save(.draft)
+                    } label: {
+                        Label("Enregistrer en brouillon", systemImage: "tray.and.arrow.down")
+                    }
+                    .disabled(isSaving || !draft.isWorthSavingAsDraft)
+                }
+            }
+        }
+        ToolbarItemGroup(placement: .keyboard) {
+            if let focus, let next = nextField(after: focus) {
+                Button("Suivant") { self.focus = next }
+            }
+            Spacer()
+            Button("Terminé") { focus = nil }
+        }
+    }
+
+    private func nextField(after field: Field) -> Field? {
+        let all = Field.allCases
+        guard let index = all.firstIndex(of: field), index + 1 < all.count else { return nil }
+        return all[index + 1]
+    }
+
+    // MARK: - Sections
+
+    private var lockedSection: some View {
+        Section {
+            Label("Cette pièce est vendue : sa fiche est verrouillée pour conserver l'historique de la commande.", systemImage: "lock.fill")
+                .font(.subheadline)
+            Button {
+                onRelist(GarmentDraft.relisting(currentGarmentSnapshot))
+            } label: {
+                Label("Remettre en vente (nouvelle fiche)", systemImage: "arrow.triangle.2.circlepath")
+            }
+        } footer: {
+            Text("Une nouvelle fiche est créée en brouillon avec les mêmes informations et photos. Vérifie l'état de la pièce avant de la publier.")
+        }
+    }
+
+    private var validationSection: some View {
+        Section {
+            ForEach(draft.missingForPublish, id: \.self) { field in
+                Label(field.capitalizedLabel, systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(Theme.pass)
+            }
+        } header: {
+            Text("Pour publier, complète")
+        } footer: {
+            if isDraft {
+                Text("Tu peux aussi enregistrer la fiche en brouillon et la terminer plus tard.")
+            }
+        }
+    }
+
+    private var mainSection: some View {
+        Section("Infos principales") {
+            TextField("Titre (ex. Veste en jean Type III)", text: $draft.title)
+                .focused($focus, equals: .title)
+                .submitLabel(.next)
+                .onSubmit { focus = .brand }
+                .id(Field.title)
+                .overlay(alignment: .trailing) { missingMark(.title) }
+            TextField("Marque (facultatif)", text: $draft.brand)
+                .focused($focus, equals: .brand)
+                .submitLabel(.next)
+                .onSubmit { focus = .price }
+                .id(Field.brand)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    TextField("Prix", text: $draft.priceEuros)
+                        .keyboardType(.decimalPad)
+                        .focused($focus, equals: .price)
+                    Text("€").foregroundStyle(.secondary)
+                    missingMark(.price)
+                }
+                if let priceError = draft.priceError {
+                    Text(priceError).font(.caption).foregroundStyle(Theme.pass)
+                }
+            }
+            .id(Field.price)
+        }
+    }
+
+    private var descriptionSection: some View {
+        Section {
+            TextField("Court descriptif (affiché sur la carte)", text: $draft.summary, axis: .vertical)
+                .lineLimit(2...3)
+                .focused($focus, equals: .summary)
+                .id(Field.summary)
+                .overlay(alignment: .topTrailing) { missingMark(.summary) }
+            TextField("Description complète (facultatif)", text: $draft.details, axis: .vertical)
+                .lineLimit(3...8)
+                .focused($focus, equals: .details)
+                .id(Field.details)
+            TextField("Mesures (ex. Épaules 46 cm · Longueur 62 cm)", text: $draft.measurements, axis: .vertical)
+                .focused($focus, equals: .measurements)
+                .id(Field.measurements)
+        } header: {
+            Text("Description")
+        } footer: {
+            Text("Court descriptif : \(draft.summary.count)/120 caractères conseillés.")
+        }
+    }
+
+    private var characteristicsSection: some View {
+        Section {
+            optionalPicker("Catégorie", selection: $draft.category, field: .category, options: GarmentCategory.allCases) { $0.label }
+            if draft.category == nil {
+                LabeledContent("Taille") {
+                    Text("Choisis d'abord la catégorie").foregroundStyle(.secondary)
+                }
+            } else {
+                optionalPicker("Taille", selection: $draft.size, field: .size, options: sizeOptions) {
+                    $0 == SizeCatalog.oneSize ? "Taille unique" : $0
+                }
+            }
+            optionalPicker("Genre", selection: $draft.gender, field: .gender, options: Gender.allCases) { $0.label }
+            optionalPicker("État", selection: $draft.condition, field: .condition, options: GarmentCondition.allCases) { $0.label }
+            optionalPicker("Couleur", selection: $draft.color, field: .color, options: GarmentColor.allCases) { $0.label }
+        } header: {
+            Text("Caractéristiques")
+        } footer: {
+            Text("Aucun choix n'est fait à ta place : sélectionne chaque caractéristique.")
+        }
+    }
+
+    private func optionalPicker<Value: Hashable>(
+        _ label: String,
+        selection: Binding<Value?>,
+        field: GarmentField,
+        options: [Value],
+        title: @escaping (Value) -> String
+    ) -> some View {
+        Picker(selection: selection) {
+            Text("Choisir…").tag(Value?.none)
+            ForEach(options, id: \.self) { option in
+                Text(title(option)).tag(Value?.some(option))
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(label)
+                missingMark(field)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func missingMark(_ field: GarmentField) -> some View {
+        if showValidation && draft.missingForPublish.contains(field) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(Theme.pass)
+                .accessibilityLabel("Obligatoire")
+        }
+    }
+
+    // MARK: - Photos (SM-034)
 
     private var photosSection: some View {
         Section {
-            if draft.photoCount > 0 {
+            if !draft.photos.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        ForEach(draft.existingPhotos.indices, id: \.self) { index in
-                            thumbnail(PhotoView(source: .remote(draft.existingPhotos[index]), compact: true)) {
-                                if draft.existingPhotos.indices.contains(index) { draft.existingPhotos.remove(at: index) }
-                            }
-                        }
-                        ForEach(draft.newPhotos.indices, id: \.self) { index in
-                            thumbnail(newPhotoImage(draft.newPhotos[index])) {
-                                if draft.newPhotos.indices.contains(index) { draft.newPhotos.remove(at: index) }
-                            }
+                        ForEach(Array(draft.photos.enumerated()), id: \.element.id) { index, photo in
+                            photoTile(photo, index: index)
                         }
                     }
                     .padding(.vertical, 6)
                 }
             }
-            if draft.photoCount < maxPhotos {
+            if draft.photoCount < GarmentDraft.maxPhotos {
                 PhotosPicker(
                     selection: $pickerItems,
-                    maxSelectionCount: maxPhotos - draft.photoCount,
+                    maxSelectionCount: GarmentDraft.maxPhotos - draft.photoCount,
                     matching: .images
                 ) {
                     Label("Ajouter depuis la photothèque", systemImage: "photo.on.rectangle.angled")
@@ -140,47 +313,92 @@ struct GarmentEditorView: View {
                 }
             }
         } header: {
-            Text("Photos (\(draft.photoCount)/\(maxPhotos))")
+            HStack {
+                Text("Photos (\(draft.photoCount)/\(GarmentDraft.maxPhotos))")
+                missingMark(.photos)
+            }
         } footer: {
-            Text("La première photo est celle de la carte. Face, dos, détails, étiquette : plus il y a de photos, plus ça rassure.")
+            Text("\(GarmentDraft.minPhotos) photos minimum pour publier. La photo principale (★) est celle de la carte. Touche une photo pour la déplacer, la remplacer ou la supprimer.")
         }
     }
 
-    private func thumbnail(_ content: some View, onDelete: @escaping () -> Void) -> some View {
-        content
-            .frame(width: 84, height: 105)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(alignment: .topTrailing) {
-                Button(action: onDelete) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Theme.ink)
+    private func photoTile(_ photo: DraftPhoto, index: Int) -> some View {
+        Menu {
+            if index > 0 {
+                Button { withAnimation { draft.makeMain(photo.id) } } label: {
+                    Label("Photo principale", systemImage: "star.fill")
                 }
-                .buttonStyle(.plain)
-                .padding(4)
+                Button { withAnimation { draft.move(photo.id, by: -1) } } label: {
+                    Label("Déplacer à gauche", systemImage: "arrow.left")
+                }
             }
+            if index < draft.photos.count - 1 {
+                Button { withAnimation { draft.move(photo.id, by: 1) } } label: {
+                    Label("Déplacer à droite", systemImage: "arrow.right")
+                }
+            }
+            Button { replacingPhotoID = photo.id } label: {
+                Label("Remplacer", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button(role: .destructive) { withAnimation { draft.remove(photo.id) } } label: {
+                Label("Supprimer", systemImage: "trash")
+            }
+        } label: {
+            photoImage(photo)
+                .frame(width: 84, height: 105)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(index == 0 ? Theme.accent : Color.clear, lineWidth: 3)
+                )
+                .overlay(alignment: .topLeading) {
+                    Text(index == 0 ? "★" : "\(index + 1)")
+                        .font(.caption2.weight(.black))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(index == 0 ? Theme.accent : Theme.ink.opacity(0.7), in: Circle())
+                        .padding(4)
+                }
+        }
+        .accessibilityLabel(index == 0 ? "Photo principale" : "Photo \(index + 1)")
     }
 
     @ViewBuilder
-    private func newPhotoImage(_ data: Data) -> some View {
-        if let image = UIImage(data: data) {
-            Image(uiImage: image).resizable().scaledToFill()
-        } else {
-            Color.gray
+    private func photoImage(_ photo: DraftPhoto) -> some View {
+        switch photo.content {
+        case .existing(let source):
+            PhotoView(source: source, compact: true)
+        case .local(let data):
+            if let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Color.gray
+            }
         }
     }
 
     private func importPhotos(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
         for item in items {
-            guard draft.photoCount < maxPhotos,
+            guard draft.photoCount < GarmentDraft.maxPhotos,
                   let data = try? await item.loadTransferable(type: Data.self),
                   let image = UIImage(data: data),
                   let jpeg = ImageProcessing.jpeg(from: image) else { continue }
-            draft.newPhotos.append(jpeg)
+            draft.photos.append(DraftPhoto(.local(jpeg)))
         }
         pickerItems = []
+    }
+
+    private func replacePhoto(with item: PhotosPickerItem?) async {
+        defer {
+            replacementItem = nil
+            replacingPhotoID = nil
+        }
+        guard let item, let photoID = replacingPhotoID,
+              let data = try? await item.loadTransferable(type: Data.self),
+              let image = UIImage(data: data),
+              let jpeg = ImageProcessing.jpeg(from: image) else { return }
+        draft.replace(photoID, with: jpeg)
     }
 
     // MARK: - Tailles
@@ -188,28 +406,64 @@ struct GarmentEditorView: View {
     private var sizeOptions: [String] {
         var options: [String]
         switch draft.category {
-        case .shoes: options = SizeCatalog.shoes
-        case .bags, .accessories: options = [SizeCatalog.oneSize]
-        case .jeans, .trousers, .shorts: options = SizeCatalog.waist + SizeCatalog.clothing
+        case .shoes?: options = SizeCatalog.shoes
+        case .bags?, .accessories?: options = [SizeCatalog.oneSize]
+        case .jeans?, .trousers?, .shorts?: options = SizeCatalog.waist + SizeCatalog.clothing
+        case nil: options = []
         default: options = SizeCatalog.clothing
         }
-        if !options.contains(draft.size) && draft.id != nil { options.insert(draft.size, at: 0) }
+        if let size = draft.size, !options.contains(size), draft.id != nil, draft.category != nil {
+            options.insert(size, at: 0)
+        }
         return options
     }
 
     // MARK: - Enregistrement
 
-    private func save() {
-        isSaving = true
+    /// Pièce telle qu'affichée (pour « Remettre en vente »).
+    private var currentGarmentSnapshot: Garment {
+        store.adminGarments.first { $0.id == draft.id } ?? Garment(
+            id: draft.id ?? "",
+            title: draft.title,
+            brand: draft.brand,
+            summary: draft.summary,
+            details: draft.details,
+            measurements: draft.measurements.isEmpty ? nil : draft.measurements,
+            size: draft.size ?? "",
+            gender: draft.gender ?? .unisex,
+            category: draft.category ?? .accessories,
+            condition: draft.condition ?? .good,
+            color: draft.color ?? .multicolor,
+            priceCents: draft.priceCents ?? 0,
+            photos: draft.photos.compactMap {
+                if case .existing(let source) = $0.content { return source }
+                return nil
+            },
+            cartCount: 0,
+            status: .sold
+        )
+    }
+
+    private func save(_ mode: GarmentSaveMode) {
+        focus = nil
         errorMessage = nil
+        if mode == .publish && !draft.isValid {
+            withAnimation { showValidation = true }
+            Haptics.warning()
+            return
+        }
+        isSaving = true
         Task {
             do {
-                let saved = try await store.saveGarment(draft)
-                onSaved(saved)
+                _ = try await store.saveGarment(draft, mode: mode)
                 Haptics.success()
+                if mode == .draft {
+                    store.post(Notice(kind: .info, title: "Brouillon enregistré", message: "Il reste invisible des clients jusqu'à sa publication."))
+                }
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription
+                Haptics.error()
             }
             isSaving = false
         }

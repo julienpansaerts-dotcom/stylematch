@@ -15,59 +15,72 @@ struct SignInView: View {
     @State private var isWorking = false
     @State private var errorMessage: String?
     @State private var nonce = ""
+    @State private var showHelp = false
+    /// Délai avant de pouvoir redemander un code (limite d'envoi des e-mails).
+    @State private var resendAvailableAt = Date.distantPast
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 22) {
-                    header
-
-                    SignInWithAppleButton(.signIn) { request in
-                        nonce = Nonce.random()
-                        request.requestedScopes = [.fullName, .email]
-                        request.nonce = Nonce.sha256(nonce)
-                    } onCompletion: { result in
-                        handleApple(result)
-                    }
-                    .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
-                    .frame(height: 52)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .disabled(isWorking)
-
-                    HStack {
-                        Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1)
-                        Text("ou").font(.footnote).foregroundStyle(.secondary)
-                        Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1)
-                    }
-
-                    emailSection
-
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.pass)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    Text("En te connectant, tu acceptes les conditions générales de vente de la boutique StyleMatch.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                if store.needsMFACode {
+                    MFACodeEntryView()
+                        .padding(24)
+                } else {
+                    signInContent
                 }
-                .padding(24)
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Plus tard") { dismiss() }
                 }
             }
-            .overlay {
-                if isWorking { ProgressView().controlSize(.large) }
-            }
             .onChange(of: store.isSignedIn) { _, signedIn in
                 if signedIn { dismiss() }
             }
+            .sheet(isPresented: $showHelp) { SignInHelpView(topic: .general) }
         }
+    }
+
+    private var signInContent: some View {
+        VStack(spacing: 22) {
+            header
+
+            SignInWithAppleButton(.signIn) { request in
+                nonce = Nonce.random()
+                request.requestedScopes = [.fullName, .email]
+                request.nonce = Nonce.sha256(nonce)
+            } onCompletion: { result in
+                handleApple(result)
+            }
+            .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+            .frame(height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .disabled(isWorking)
+
+            HStack {
+                Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1)
+                Text("ou").font(.footnote).foregroundStyle(.secondary)
+                Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1)
+            }
+
+            emailSection
+
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.pass)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Button("Je n'arrive plus à me connecter") { showHelp = true }
+                .font(.footnote)
+
+            Text("En te connectant, tu acceptes les conditions générales de vente de la boutique StyleMatch.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
     }
 
     private var header: some View {
@@ -104,18 +117,36 @@ struct SignInView: View {
                     .font(.title3.monospacedDigit())
                     .padding(14)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-                Button("Valider le code", action: verifyCode)
-                    .buttonStyle(GradientButtonStyle())
-                    .disabled(code.filter(\.isNumber).count < 6 || isWorking)
-                Button("Changer d'adresse ou renvoyer un code") {
-                    codeSent = false
-                    code = ""
+                Button(action: verifyCode) {
+                    HStack(spacing: 8) {
+                        if isWorking { ProgressView().tint(.white) }
+                        Text("Valider le code")
+                    }
                 }
-                .font(.footnote)
+                .buttonStyle(GradientButtonStyle())
+                .disabled(code.filter(\.isNumber).count < 6 || isWorking)
+                Text("Code envoyé à \(email.trimmed). Pense à regarder dans les courriers indésirables.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = Int(resendAvailableAt.timeIntervalSince(context.date).rounded(.up))
+                    Button(remaining > 0 ? "Renvoyer un code (\(remaining) s)" : "Changer d'adresse ou renvoyer un code") {
+                        codeSent = false
+                        code = ""
+                    }
+                    .font(.footnote)
+                    .disabled(remaining > 0)
+                }
             } else {
-                Button("Recevoir un code par e-mail", action: sendCode)
-                    .buttonStyle(GradientButtonStyle())
-                    .disabled(!email.contains("@") || isWorking)
+                Button(action: sendCode) {
+                    HStack(spacing: 8) {
+                        if isWorking { ProgressView().tint(.white) }
+                        Text("Recevoir un code par e-mail")
+                    }
+                }
+                .buttonStyle(GradientButtonStyle())
+                .disabled(!email.contains("@") || isWorking)
             }
         }
     }
@@ -126,6 +157,7 @@ struct SignInView: View {
         run {
             try await store.sendEmailCode(to: email)
             codeSent = true
+            resendAvailableAt = Date().addingTimeInterval(60)
         }
     }
 

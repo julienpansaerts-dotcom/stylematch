@@ -13,6 +13,8 @@ import Foundation
 enum AppConfig {
     static let supabaseURL = ""
     static let supabaseAnonKey = ""
+    /// Adresse e-mail du support (aide à la connexion). Vide = pas de bouton « Écrire ».
+    static let supportEmail = ""
 
     static var isBackendConfigured: Bool {
         URL(string: supabaseURL) != nil && !supabaseURL.isEmpty && !supabaseAnonKey.isEmpty

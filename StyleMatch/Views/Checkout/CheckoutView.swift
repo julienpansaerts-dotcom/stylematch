@@ -17,7 +17,12 @@ struct CheckoutView: View {
         NavigationStack {
             Group {
                 if let outcome {
-                    CheckoutResultView(outcome: outcome, onClose: { dismiss() }, onRetry: { self.outcome = nil })
+                    CheckoutResultView(
+                        outcome: outcome,
+                        onClose: { dismiss() },
+                        onRetry: { self.outcome = nil },
+                        onShowOrder: { store.showOrder($0) }
+                    )
                 } else {
                     form
                 }
@@ -76,7 +81,8 @@ struct CheckoutView: View {
         List {
             Section("Articles") {
                 ForEach(request.garments) { garment in
-                    CheckoutItemRow(garment: store.liveVersion(of: garment), isSold: isUnavailable(garment))
+                    let live = store.liveVersion(of: garment)
+                    CheckoutItemRow(garment: live, isSold: isUnavailable(garment) && !live.isReserved)
                 }
             }
 
@@ -145,7 +151,13 @@ struct CheckoutView: View {
             Section {
                 row("Articles (\(availableGarments.count))", quote?.subtotalCents)
                 row("Livraison \(method.carrier)", quote?.shipping(for: method))
-                row("Protection acheteur", quote?.serviceFeeCents)
+                HStack {
+                    Text("Protection acheteur")
+                    InfoButton(label: "Détail des frais") { FeesExplanationView(quote: quote) }
+                    Spacer()
+                    Text(amount(quote?.serviceFeeCents))
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     Text("Total").font(.headline)
                     Spacer()
@@ -284,6 +296,8 @@ private struct CheckoutItemRow: View {
                     Text("Vendue entre-temps 💔")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(Theme.pass)
+                } else if garment.isReserved {
+                    ReservedBanner(compact: true)
                 } else if garment.isHot {
                     Label("HOT — dépêche-toi !", systemImage: "flame.fill")
                         .font(.caption.weight(.bold))
@@ -304,6 +318,7 @@ private struct CheckoutResultView: View {
     let outcome: CheckoutOutcome
     let onClose: () -> Void
     let onRetry: () -> Void
+    let onShowOrder: (String) -> Void
 
     var body: some View {
         VStack(spacing: 20) {
@@ -322,6 +337,13 @@ private struct CheckoutResultView: View {
                 if !unavailable.isEmpty {
                     unavailableBox(unavailable)
                 }
+                Button {
+                    onShowOrder(order.id)
+                } label: {
+                    Label("Voir ma commande", systemImage: "shippingbox.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(Theme.accent)
 
             case .pending(let message):
                 Image(systemName: "clock.badge.checkmark.fill")
@@ -330,6 +352,19 @@ private struct CheckoutResultView: View {
                 Text("Paiement reçu !")
                     .font(.title.weight(.bold))
                 Text(message)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+
+            case let .allUnavailable(items) where !items.isEmpty && items.allSatisfy(\.isReserved):
+                // Quelqu'un d'autre est en train de payer : la pièce peut revenir (T02).
+                Image(systemName: "hourglass")
+                    .font(.system(size: 76))
+                    .foregroundStyle(Theme.hotOrange)
+                Text("Quelqu'un est plus rapide…")
+                    .font(.title.weight(.bold))
+                Text(items.count > 1
+                     ? "Ces pièces sont en cours d'achat par une autre personne. Si son paiement n'aboutit pas, elles redeviendront disponibles (au plus tard dans 35 minutes). Tu n'as pas été débité."
+                     : "Cette pièce est en cours d'achat par une autre personne. Si son paiement n'aboutit pas, elle redeviendra disponible (au plus tard dans 35 minutes). Tu n'as pas été débité.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
 

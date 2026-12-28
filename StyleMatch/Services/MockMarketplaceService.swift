@@ -22,6 +22,7 @@ actor MockMarketplaceService: MarketplaceService {
     private let latency: ClosedRange<Int>
     private let paymentDelay: Int
     private var orderCounter = 41
+    private var settings = ShopSettings()
 
     /// - Parameters:
     ///   - simulateOtherUsers: simule l'activité des autres acheteurs (désactivé dans les tests).
@@ -100,6 +101,19 @@ actor MockMarketplaceService: MarketplaceService {
         return myOrders
     }
 
+    // MARK: - Réglages
+
+    func shopSettings() async throws -> ShopSettings {
+        try await networkDelay()
+        return settings
+    }
+
+    func saveShopSettings(_ newSettings: ShopSettings) async throws {
+        try await networkDelay()
+        settings = newSettings
+        broadcast(.settingsChanged(newSettings))
+    }
+
     // MARK: - Panier
 
     func addToCart(_ garmentID: String) async throws -> Garment {
@@ -135,11 +149,15 @@ actor MockMarketplaceService: MarketplaceService {
 
     func preparePayment(_ garmentIDs: [String], details: CheckoutDetails) async throws -> PaymentPreparation {
         let quote = try await quote(garmentIDs)
+        // Comme le serveur : une pièce réservée par quelqu'un d'autre, vendue ou
+        // retirée n'est pas réservée pour moi.
+        let unavailable = garmentIDs.compactMap { catalogue[$0] }.filter { !$0.isAvailable }
+        let unavailableIDs = Set(unavailable.map(\.id))
         return PaymentPreparation(
             paymentReference: nil,
             checkoutURL: nil, // pas de page Stripe en mode démo : paiement simulé
-            reservedIDs: garmentIDs,
-            unavailable: [],
+            reservedIDs: garmentIDs.filter { !unavailableIDs.contains($0) },
+            unavailable: unavailable,
             totalCents: quote.total(for: details.deliveryMethod)
         )
     }
@@ -196,11 +214,13 @@ actor MockMarketplaceService: MarketplaceService {
             trackingNumber: nil,
             status: .confirmed,
             timeline: [OrderStatusEvent(status: .confirmed, date: now)],
-            buyerName: details.buyerName
+            buyerName: details.buyerName,
+            buyerID: DemoAuthProvider.demoAccount.id
         )
         myOrders.insert(order, at: 0)
 
         for garment in bought {
+            broadcast(.garmentStatusChanged(id: garment.id, status: .sold))
             broadcast(.garmentSold(id: garment.id, title: garment.title, byCurrentUser: true))
         }
         return PurchaseResult(order: order, unavailable: unavailable)
@@ -213,20 +233,40 @@ actor MockMarketplaceService: MarketplaceService {
         return feedOrder.compactMap { catalogue[$0] }
     }
 
-    func saveGarment(_ draft: GarmentDraft) async throws -> Garment {
+    func saveGarment(_ draft: GarmentDraft, mode: GarmentSaveMode) async throws -> Garment {
         try await networkDelay()
-        guard let priceCents = draft.priceCents else { throw MarketplaceError.server("Prix invalide.") }
-        // Les nouvelles photos sont écrites dans le cache de l'app (mode démo).
-        var photoURLs = draft.existingPhotos
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("stylematch-photos", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for data in draft.newPhotos {
-            let url = folder.appendingPathComponent("\(UUID().uuidString).jpg")
-            try data.write(to: url)
-            photoURLs.append(url)
-        }
         let id = draft.id ?? UUID().uuidString
         let previous = catalogue[id]
+        if previous?.status == .sold {
+            throw MarketplaceError.server("Cette pièce est vendue : sa fiche est verrouillée. Utilise « Remettre en vente » pour créer une nouvelle fiche.")
+        }
+        if mode == .publish, !draft.isValid {
+            throw MarketplaceError.server("Pour publier la pièce, complète : \(draft.missingForPublish.map(\.label).joined(separator: ", ")).")
+        }
+        // Les nouvelles photos sont écrites dans le cache de l'app (mode démo).
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("stylematch-photos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var photoSources: [PhotoSource] = []
+        for photo in draft.photos {
+            switch photo.content {
+            case .existing(let source):
+                photoSources.append(source)
+            case .local(let data):
+                let url = folder.appendingPathComponent("\(UUID().uuidString).jpg")
+                try data.write(to: url)
+                photoSources.append(.remote(url))
+            }
+        }
+        let status: GarmentStatus
+        switch (mode, previous?.status) {
+        case (.draft, nil), (.draft, .draft?): status = .draft
+        case (.publish, nil), (.publish, .draft?): status = .available
+        case (_, let current?): status = current
+        }
+        var missing: Set<GarmentField> = []
+        if status == .draft {
+            missing = Set(draft.missingForPublish).subtracting([.photos, .title, .summary])
+        }
         let garment = Garment(
             id: id,
             title: draft.title.trimmed,
@@ -234,26 +274,29 @@ actor MockMarketplaceService: MarketplaceService {
             summary: draft.summary.trimmed,
             details: draft.details.trimmed,
             measurements: draft.measurements.trimmed.isEmpty ? nil : draft.measurements.trimmed,
-            size: draft.size,
-            gender: draft.gender,
-            category: draft.category,
-            condition: draft.condition,
-            color: draft.color,
-            priceCents: priceCents,
-            photos: photoURLs.map { .remote($0) },
+            size: draft.size ?? "",
+            gender: draft.gender ?? .unisex,
+            category: draft.category ?? .accessories,
+            condition: draft.condition ?? .good,
+            color: draft.color ?? .multicolor,
+            priceCents: draft.priceCents ?? 0,
+            photos: photoSources,
             cartCount: previous?.cartCount ?? 0,
-            status: previous?.status ?? .available
+            status: status,
+            missingFields: missing
         )
         catalogue[id] = garment
         if previous == nil { feedOrder.insert(id, at: 0) }
+        if previous?.status != status { broadcast(.garmentStatusChanged(id: id, status: status)) }
         return garment
     }
 
     func setGarmentWithdrawn(_ garmentID: String, withdrawn: Bool) async throws {
         try await networkDelay()
-        guard var garment = catalogue[garmentID], garment.status != .sold else { return }
+        guard var garment = catalogue[garmentID], garment.status != .sold, garment.status != .draft else { return }
         garment.status = withdrawn ? .withdrawn : .available
         catalogue[garmentID] = garment
+        broadcast(.garmentStatusChanged(id: garmentID, status: garment.status))
         if withdrawn {
             myCart.removeAll { $0 == garmentID }
             broadcast(.garmentSold(id: garmentID, title: garment.title, byCurrentUser: false))
@@ -359,7 +402,16 @@ actor MockMarketplaceService: MarketplaceService {
         garment.status = .sold
         catalogue[id] = garment
         myCart.removeAll { $0 == id }
+        broadcast(.garmentStatusChanged(id: id, status: .sold))
         broadcast(.garmentSold(id: id, title: garment.title, byCurrentUser: false))
+    }
+
+    /// Un autre acheteur commence (`reserved: true`) ou abandonne son paiement (tests).
+    func simulateExternalReservation(of garmentID: String, reserved: Bool) {
+        guard var garment = catalogue[garmentID], garment.status == (reserved ? .available : .reserved) else { return }
+        garment.status = reserved ? .reserved : .available
+        catalogue[garmentID] = garment
+        broadcast(.garmentStatusChanged(id: garmentID, status: garment.status))
     }
 
     /// Fait avancer la livraison de mes commandes.

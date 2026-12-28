@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Liste des vêtements achetés et état de la livraison.
 struct OrdersView: View {
@@ -100,16 +101,8 @@ struct OrderDetailView: View {
             }
 
             Section("Suivi") {
-                timeline(order)
-                if let tracking = order.trackingNumber {
-                    LabeledContent(order.carrier) {
-                        Text(tracking)
-                            .font(.system(.subheadline, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                } else {
-                    LabeledContent(order.carrier, value: "N° de suivi bientôt disponible")
-                }
+                OrderTimeline(order: order)
+                TrackingNumberRow(order: order)
             }
 
             Section("Articles") {
@@ -153,19 +146,73 @@ struct OrderDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .animation(.default, value: order.status)
     }
+}
 
-    private func timeline(_ order: Order) -> some View {
+/// Numéro de suivi : copiable et lien vers le site du transporteur (SM-022).
+struct TrackingNumberRow: View {
+    let order: Order
+    @State private var copied = false
+
+    var body: some View {
+        if let tracking = order.trackingNumber, !tracking.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("N° de suivi \(order.carrier)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(tracking)
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button {
+                        UIPasteboard.general.string = tracking
+                        Haptics.success()
+                        withAnimation { copied = true }
+                    } label: {
+                        Label(copied ? "Copié" : "Copier", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                if let url = order.trackingURL {
+                    Link(destination: url) {
+                        Label("Suivre sur le site \(order.carrier)", systemImage: "arrow.up.right.square")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .task(id: copied) {
+                guard copied else { return }
+                try? await Task.sleep(for: .seconds(2))
+                withAnimation { copied = false }
+            }
+        } else {
+            LabeledContent(order.carrier, value: "N° de suivi bientôt disponible")
+        }
+    }
+}
+
+/// Frise de suivi avec les dates réelles de chaque étape. Une étape franchie
+/// sans avoir été signalée est indiquée comme telle, sans date inventée (SM-023).
+struct OrderTimeline: View {
+    let order: Order
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(OrderStatus.allCases, id: \.self) { status in
                 let reached = order.status >= status
+                let skipped = order.wasSkipped(status)
                 HStack(alignment: .top, spacing: 12) {
                     VStack(spacing: 0) {
                         ZStack {
                             Circle()
-                                .fill(reached ? Theme.like : Color(.systemGray4))
+                                .fill(reached ? (skipped ? Color(.systemGray3) : Theme.like) : Color(.systemGray5))
                                 .frame(width: 18, height: 18)
                             if reached {
-                                Image(systemName: "checkmark")
+                                Image(systemName: skipped ? "minus" : "checkmark")
                                     .font(.system(size: 9, weight: .black))
                                     .foregroundStyle(.white)
                             }
@@ -179,10 +226,14 @@ struct OrderDetailView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(status.label(for: order.deliveryMethod))
                             .font(.subheadline.weight(status == order.status ? .bold : .regular))
-                            .foregroundStyle(reached ? Color.primary : Color.secondary)
+                            .foregroundStyle(reached && !skipped ? Color.primary : Color.secondary)
                         if let date = order.date(of: status) {
                             Text(date.formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if skipped {
+                            Text("Étape non signalée")
+                                .font(.caption.italic())
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -191,5 +242,6 @@ struct OrderDetailView: View {
             }
         }
         .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -38,10 +38,14 @@ struct FeedFiltersTests {
         var filters = FeedFilters()
         filters.hotOnly = true
         filters.categories = [.shoes]
-        #expect(filters.matches(garment(priceCents: 1000, cartCount: Garment.hotThreshold, category: .shoes)))
-        #expect(!filters.matches(garment(priceCents: 1000, cartCount: Garment.hotThreshold - 1, category: .shoes)))
-        #expect(!filters.matches(garment(priceCents: 1000, cartCount: Garment.hotThreshold, category: .bags)))
+        // Valeurs extrêmes : indépendantes du seuil HOT réglé par la boutique
+        // (un autre test le modifie en parallèle).
+        #expect(filters.matches(garment(priceCents: 1000, cartCount: 999, category: .shoes)))
+        #expect(!filters.matches(garment(priceCents: 1000, cartCount: 0, category: .shoes)))
+        #expect(!filters.matches(garment(priceCents: 1000, cartCount: 999, category: .bags)))
         #expect(filters.activeCount == 2)
+        filters.sizes = ["S", "M"]
+        #expect(filters.activeCount == 4) // SM-005 : chaque choix compte
     }
 }
 
@@ -92,5 +96,52 @@ struct PersistenceTests {
         #expect(persistence.loadProfile()?.firstName == "Julien")
 
         KeychainStore(service: suite).delete("stylematch.profile")
+    }
+}
+
+@Suite("Commandes")
+struct OrderTests {
+    private func makeOrder(status: OrderStatus, events: [OrderStatus], method: DeliveryMethod = .relayPoint, tracking: String? = "123456789") -> Order {
+        Order(
+            id: "o1",
+            number: "SM-2026-00001",
+            createdAt: Date(timeIntervalSince1970: 0),
+            items: [],
+            subtotalCents: 1000,
+            shippingCents: 490,
+            serviceFeeCents: 120,
+            deliveryMethod: method,
+            shippingAddress: ShippingAddress(line1: "1 rue", postalCode: "1000", city: "Bruxelles"),
+            relayPoint: "",
+            paymentSummary: "Carte",
+            trackingNumber: tracking,
+            status: status,
+            timeline: events.enumerated().map { OrderStatusEvent(status: $1, date: Date(timeIntervalSince1970: Double($0) * 3600)) }
+        )
+    }
+
+    @Test("SM-023 : une étape franchie sans avoir été signalée est identifiée, sans date inventée")
+    func skippedSteps() {
+        let order = makeOrder(status: .delivered, events: [.confirmed, .shipped, .delivered])
+        #expect(order.wasSkipped(.preparing))
+        #expect(order.date(of: .preparing) == nil)
+        #expect(!order.wasSkipped(.shipped))
+        #expect(order.date(of: .shipped) == Date(timeIntervalSince1970: 3600))
+        #expect(order.wasSkipped(.inTransit))
+        #expect(!order.wasSkipped(.delivered))
+        // Étape pas encore atteinte : ni sautée, ni datée.
+        let pending = makeOrder(status: .preparing, events: [.confirmed, .preparing])
+        #expect(!pending.wasSkipped(.shipped))
+        #expect(pending.date(of: .shipped) == nil)
+    }
+
+    @Test("SM-022 : lien de suivi officiel du transporteur")
+    func trackingLink() throws {
+        let relay = try #require(makeOrder(status: .shipped, events: [.confirmed, .shipped]).trackingURL)
+        #expect(relay.host()?.contains("mondialrelay") == true)
+        #expect(relay.absoluteString.contains("123456789"))
+        let home = try #require(makeOrder(status: .shipped, events: [.confirmed, .shipped], method: .home).trackingURL)
+        #expect(home.host()?.contains("laposte") == true)
+        #expect(makeOrder(status: .confirmed, events: [.confirmed], tracking: nil).trackingURL == nil)
     }
 }

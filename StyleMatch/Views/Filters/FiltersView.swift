@@ -89,7 +89,10 @@ struct FiltersView: View {
                     }
                     .tint(.orange)
                 } footer: {
-                    Text("Une pièce devient HOT quand au moins \(Garment.hotThreshold) personnes l'ont dans leur panier.")
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Une pièce devient HOT quand au moins \(store.settings.hotThreshold) personnes l'ont dans leur panier.")
+                        InfoButton(label: "C'est quoi HOT ?") { HotExplanationView() }
+                    }
                 }
 
                 Section {
@@ -99,7 +102,7 @@ struct FiltersView: View {
                     .disabled(draft == FeedFilters())
                 }
             }
-            .navigationTitle("Filtres")
+            .navigationTitle(draft.activeCount > 0 ? "Filtres (\(draft.activeCount))" : "Filtres")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

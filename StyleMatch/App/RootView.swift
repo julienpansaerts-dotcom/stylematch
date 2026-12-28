@@ -6,17 +6,16 @@ enum AppTab: Hashable {
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
-    @State private var selectedTab: AppTab = .discover
 
     var body: some View {
         @Bindable var store = store
 
-        TabView(selection: $selectedTab) {
+        TabView(selection: $store.selectedTab) {
             DiscoverView()
                 .tabItem { Label("Découvrir", systemImage: "flame.fill") }
                 .tag(AppTab.discover)
 
-            CartView(onBrowse: { selectedTab = .discover })
+            CartView(onBrowse: { store.selectedTab = .discover })
                 .tabItem { Label("Panier", systemImage: "bag.fill") }
                 .badge(store.cart.count)
                 .tag(AppTab.cart)
